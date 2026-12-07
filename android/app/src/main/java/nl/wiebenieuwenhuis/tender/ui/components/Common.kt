@@ -243,10 +243,14 @@ fun ProgressButton(
 ) {
     val colors = if (destructive) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)
     else ButtonDefaults.buttonColors()
+    // On Android TV (non-touch mode), disabling a focused button causes Compose to jump D-pad
+    // focus onto an arbitrary control above it; keep it focusable and ignore clicks while busy.
+    val buttonEnabled = enabled && (!busy || Tv.isTv)
+    val click = { if (!busy) onClick() }
     if (filled) {
-        Button(onClick = onClick, enabled = enabled && !busy, modifier = modifier, colors = colors) { ProgressContent(text, busy) }
+        Button(onClick = click, enabled = buttonEnabled, modifier = modifier, colors = colors) { ProgressContent(text, busy) }
     } else {
-        TextButton(onClick = onClick, enabled = enabled && !busy, modifier = modifier) { ProgressContent(text, busy) }
+        TextButton(onClick = click, enabled = buttonEnabled, modifier = modifier) { ProgressContent(text, busy) }
     }
 }
 

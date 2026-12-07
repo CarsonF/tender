@@ -202,7 +202,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         OidcDiscovery.normalizeScopes(raw.split(Regex("[\\s,]+")).filter { it.isNotBlank() })
 
     fun signInWithSso(explicitConfig: OidcConfig? = null, preferDeviceFlow: Boolean = false) = scope.launch {
-        focusManager.clearFocus(force = true)
+        if (!Tv.isTv) focusManager.clearFocus(force = true)
         keyboard?.hide()
         error = null
         signingIn = true
@@ -253,8 +253,9 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         val remoteGuesses = if (wantsRemote) ServerAddress.candidates(remoteUrl) else emptyList()
         if (wantsRemote && remoteGuesses.isEmpty()) { error = FrigateException.InvalidUrl().message; return@launch }
         headersProblem(headers, context)?.let { error = it; return@launch }
-        // Clear focus before disabling the button, else Compose on TV jumps focus up into a text field.
-        focusManager.clearFocus(force = true)
+        // On touch devices clear focus + keyboard; on TV keep focus on ProgressButton so non-touch
+        // mode does not bounce focus onto an unrelated control above it.
+        if (!Tv.isTv) focusManager.clearFocus(force = true)
         keyboard?.hide()
         testing = true
         val sent = ProxyHeaders.with(ProxyHeaders.map(headers), basicAuth, username, password)
