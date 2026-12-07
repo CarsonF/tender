@@ -355,6 +355,24 @@ struct LiveView: View {
         switch conn.status {
         case .connecting where conn.config == nil:
             HStack { Spacer(); ProgressView().padding(40); Spacer() }
+        case .needsSignIn where conn.config == nil:
+            VStack(alignment: .leading, spacing: 10) {
+                Text("\(conn.server.name) needs sign-in").font(.system(size: 15, weight: .semibold))
+                Text(conn.signInError ?? L("Your SSO session expired. Sign in again to reconnect."))
+                    .font(.system(size: 13))
+                    .foregroundStyle(conn.signInError == nil ? Theme.textSecondary : Theme.destructive)
+                Button { Task { await conn.signInWithSSO() } } label: {
+                    HStack(spacing: 6) {
+                        if conn.signingIn { ProgressView().controlSize(.small) }
+                        Text(conn.signingIn ? L("Signing in…") : L("Sign in again")).lineLimit(1)
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                }
+                .disabled(conn.signingIn)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.warning.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4])))
         case .offline(let message) where conn.config == nil:
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(conn.server.name) is offline").font(.system(size: 15, weight: .semibold))
@@ -367,6 +385,32 @@ struct LiveView: View {
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlBorder, style: StrokeStyle(lineWidth: 1, dash: [4])))
         default:
             let cams = cameras(for: conn)
+            if conn.status == .needsSignIn {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.badge.key.fill").foregroundStyle(Theme.warning)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sign-in expired").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        if let err = conn.signInError {
+                            Text(err).font(.system(size: 12)).foregroundStyle(Theme.destructive).lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    Button { Task { await conn.signInWithSSO() } } label: {
+                        HStack(spacing: 6) {
+                            if conn.signingIn { ProgressView().controlSize(.small) }
+                            Text(conn.signingIn ? L("Signing in…") : L("Sign in again")).lineLimit(1).fixedSize()
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(conn.signingIn)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Theme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.warning.opacity(0.35), lineWidth: 1))
+            }
             // Only when something is wrong; nothing at all when Frigate is fine.
             if !conn.problems.isEmpty { ServerProblemsBanner(conn: conn) }
             if cams.isEmpty {

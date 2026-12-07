@@ -40,6 +40,7 @@ final class ServerConnection: Identifiable {
     enum Status: Equatable {
         case connecting
         case online
+        case needsSignIn
         case offline(String)
     }
 
@@ -47,6 +48,10 @@ final class ServerConnection: Identifiable {
     var status: Status = .connecting
     /// The sign-in on the proxy's login page has expired (`ProxyLogin`): Live asks to sign in again.
     var loginExpired = false
+    /// True while interactive SSO re-authentication is in progress for this server.
+    var signingIn = false
+    /// Last error from interactive SSO re-authentication, if any.
+    var signInError: String?
     var client: FrigateClient?
     var usingRemote = false
     var version: String?
@@ -114,6 +119,8 @@ final class ServerConnection: Identifiable {
     /// Frigate's notifications for a camera are paused until this moment.
     var notificationsPausedUntil: [String: Date] = [:]
     private var activitySocket: URLSessionWebSocketTask?
+    private var activitySocketTask: Task<Void, Never>?
+    nonisolated(unsafe) private var reauthObserver: NSObjectProtocol?
 
     nonisolated var id: UUID { serverID }
     private let serverID: UUID
@@ -121,6 +128,21 @@ final class ServerConnection: Identifiable {
     init(server: ServerConfig) {
         self.server = server
         self.serverID = server.id
+        let expectedID = server.id
+        reauthObserver = NotificationCenter.default.addObserver(
+            forName: OAuthAuth.didRequireReauthNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard (note.object as? UUID) == expectedID else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.status = .needsSignIn
+                self.stopActivityFeed()
+            }
+        }
+    }
+
+    deinit {
+        if let reauthObserver { NotificationCenter.default.removeObserver(reauthObserver) }
     }
 
     var isOnline: Bool { status == .online }
@@ -300,6 +322,7 @@ final class ServerConnection: Identifiable {
     var metaLine: String {
         switch status {
         case .connecting: return L("Connecting…")
+        case .needsSignIn: return L("Sign-in required")
         case .offline:
             if let lastSeen { return L("Offline · last seen \(FrigateFormat.relative(lastSeen).lowercased())") }
             return L("Offline")
@@ -366,6 +389,7 @@ final class ServerConnection: Identifiable {
 
         let server = self.server
         var homeError: Error?, remoteError: Error?
+        var requiresSignIn = false
         let picked: Attempt? = await withTaskGroup(of: Outcome.self) { group in
             for (url, remote) in candidates {
                 group.addTask {
@@ -392,6 +416,8 @@ final class ServerConnection: Identifiable {
                 case .failed(let remote, let error):
                     pending -= 1
                     if remote { remoteError = error } else { homeError = error }
+                    if case FrigateError.signInRequired = error { requiresSignIn = true }
+                    if case OAuthError.signInRequired = error { requiresSignIn = true }
                     if !remote {
                         homeFailed = true
                         if let remoteHit { group.cancelAll(); return remoteHit }
@@ -406,7 +432,7 @@ final class ServerConnection: Identifiable {
         if Task.isCancelled { return }
         guard let a = picked else {
             loginExpired = server.webLogin == true && [homeError, remoteError].contains { ($0 as? FrigateError).map(Self.isProxyLogin) == true }
-            status = .offline(Self.shownError(home: homeError, remote: remoteError).localizedDescription)
+            status = requiresSignIn ? .needsSignIn : .offline(Self.shownError(home: homeError, remote: remoteError).localizedDescription)
             return
         }
         loginExpired = false
@@ -456,11 +482,47 @@ final class ServerConnection: Identifiable {
         // With Basic auth or a login page the proxy signs in, on every request (`ProxyHeaders`,
         // `ProxyLogin`), and Frigate trusts it.
         if server.signsInAtFrigate, let user = server.username, !user.isEmpty {
-            // Probe first: an unauthenticated port answers without a login.
-            if let v = try? await client.version(timeout: 5) { return v }
+            // Probe first: an unauthenticated port, or an OAuth Bearer token, answers without a login.
+            do {
+                return try await client.version(timeout: 5)
+            } catch FrigateError.signInRequired {
+                throw FrigateError.signInRequired
+            } catch {}
             try await client.login(user: user, password: password ?? "")
         }
         return try await client.version()
+    }
+
+    /// One-tap SSO re-authentication when a server's refresh token expired or was revoked,
+    /// without losing any saved server settings.
+    func signInWithSSO() async {
+        guard !signingIn else { return }
+        signingIn = true
+        signInError = nil
+        defer { signingIn = false }
+        do {
+            var oauthConfig = OAuthAuth.stored(for: server.id)?.config
+            if oauthConfig == nil {
+                for raw in [server.url, server.remoteURL].compactMap({ $0 }) {
+                    guard let url = ServerConfig.normalizedURL(raw) else { continue }
+                    if let discovered = await OAuthAuth.discover(for: url) {
+                        oauthConfig = discovered
+                        break
+                    }
+                }
+            }
+            guard let oauthConfig else {
+                signInError = OAuthError.discoveryFailed(nil).localizedDescription
+                return
+            }
+            let session = try await OAuthAuth.authorize(config: oauthConfig)
+            OAuthAuth.save(session, for: server.id)
+            await connect()
+        } catch OAuthError.cancelled {
+            // Dismissed by user: keep `.needsSignIn` without showing an error.
+        } catch {
+            signInError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
     }
 
     // MARK: Activity feed
@@ -468,26 +530,45 @@ final class ServerConnection: Identifiable {
     /// Opens Frigate's websocket for motion and tracked objects, unless it is already open.
     /// The web UI uses the same feed for its red outline and motion dot.
     func startActivityFeed() {
-        guard let client else { return }
+        guard let client, status != .needsSignIn else { return }
         if let task = activitySocket, task.state == .running { return }
-        let task = client.session.webSocketTask(with: client.socketURL("ws"))
-        activitySocket = task
-        task.resume()
-        Task {
+        if activitySocketTask != nil { return }
+        activitySocketTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let wsURL = client.socketURL("ws")
+            let (req, token) = await client.webSocketRequestWithToken(for: wsURL)
+            guard !Task.isCancelled, self.client === client, self.status != .needsSignIn else {
+                self.activitySocketTask = nil
+                return
+            }
+            let task = client.session.webSocketTask(with: req)
+            self.activitySocket = task
+            task.resume()
             try? await task.send(.string(#"{"topic":"onConnect","message":""}"#))
-            while true {
-                guard let message = try? await task.receive() else { break }
-                if case .string(let text) = message { handleActivity(text) }
+            while !Task.isCancelled {
+                do {
+                    let message = try await task.receive()
+                    if case .string(let text) = message { self.handleActivity(text) }
+                } catch {
+                    if let http = task.response as? HTTPURLResponse,
+                       OAuthAuth.applies(to: wsURL), OAuthAuth.isAuthChallenge(http, for: wsURL) {
+                        _ = try? await OAuthAuth.refreshAfterUnauthorized(for: wsURL, failedToken: token)
+                    }
+                    break
+                }
             }
-            if activitySocket === task {
-                activitySocket = nil
-                activity = [:]
-                feedLive = false
+            if self.activitySocket === task {
+                self.activitySocket = nil
+                self.activity = [:]
+                self.feedLive = false
             }
+            self.activitySocketTask = nil
         }
     }
 
     func stopActivityFeed() {
+        activitySocketTask?.cancel()
+        activitySocketTask = nil
         activitySocket?.cancel(with: .goingAway, reason: nil)
         activitySocket = nil
         activity = [:]
@@ -594,7 +675,7 @@ final class ServerConnection: Identifiable {
     }
 
     func refresh(reloadConfig: Bool = false) async {
-        guard let client else { return }
+        guard let client, status != .needsSignIn else { return }
         // Profiles are a small list: ask every refresh, so one made in the web interface or in
         // the settings shows in Live's switcher at once.
         if servesProfiles, let p = try? await client.profiles() {
@@ -622,8 +703,15 @@ final class ServerConnection: Identifiable {
         if Task.isCancelled { return }
 
         if s == nil && sum == nil {
-            // Lost the server; try to reconnect next time.
-            do { _ = try await client.version(timeout: 4) } catch {
+            // Lost the server; try to reconnect next time (or flag an expired SSO sign-in).
+            do {
+                _ = try await client.version(timeout: 4)
+            } catch FrigateError.signInRequired {
+                if Task.isCancelled { return }
+                status = .needsSignIn
+                stopActivityFeed()
+                return
+            } catch {
                 if Task.isCancelled { return }
                 if server.webLogin == true, let e = error as? FrigateError, Self.isProxyLogin(e) {
                     loginExpired = true
@@ -634,6 +722,7 @@ final class ServerConnection: Identifiable {
                 return
             }
         }
+        if status == .needsSignIn { return }
         status = .online
         lastSeen = Date()
         startActivityFeed()
@@ -906,7 +995,7 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
             await withTaskGroup(of: Void.self) { group in
-                for c in orderedConnections where !(c.server.remoteURL ?? "").isEmpty || !c.isOnline {
+                for c in orderedConnections where c.status != .needsSignIn && (!(c.server.remoteURL ?? "").isEmpty || !c.isOnline) {
                     group.addTask { @MainActor in await c.connect() }
                 }
             }
@@ -918,6 +1007,7 @@ final class AppModel {
         await withTaskGroup(of: Void.self) { group in
             for c in orderedConnections {
                 group.addTask { @MainActor in
+                    if c.status == .needsSignIn { return }
                     if c.client == nil || !c.isOnline { await c.connect() } else { await c.refresh(reloadConfig: reloadConfig) }
                 }
             }
@@ -953,6 +1043,7 @@ final class AppModel {
         ClientCertificate.remove(for: server.id)
         ProxyHeaders.remove(for: server.id)
         if server.webLogin == true { Task { await ProxyLogin.signOut(server) } }
+        OAuthAuth.remove(for: server.id)
         servers.removeAll { $0.id == server.id }
         connections[server.id] = nil
         if scope == .server(server.id) { scope = .all }

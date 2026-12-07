@@ -189,9 +189,23 @@ struct ServerSettingsView: View {
         let stats = conn.stats
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusDot(color: conn.isOnline ? Theme.online : Theme.offline, size: 8)
-                Text(conn.isOnline ? (conn.usingRemote ? L("Connected · remote") : L("Connected · local")) : L("Offline"))
+                StatusDot(color: conn.isOnline ? Theme.online : conn.status == .needsSignIn ? Theme.warning : Theme.offline, size: 8)
+                Text(conn.isOnline ? (conn.usingRemote ? L("Connected · remote") : L("Connected · local"))
+                     : conn.status == .needsSignIn ? L("Sign-in required") : L("Offline"))
                     .font(.system(size: 15, weight: .semibold))
+            }
+            if conn.status == .needsSignIn {
+                Text(conn.signInError ?? L("Your SSO session expired. Sign in again to reconnect."))
+                    .font(.system(size: 13))
+                    .foregroundStyle(conn.signInError == nil ? Theme.textSecondary : Theme.destructive)
+                Button { Task { await conn.signInWithSSO() } } label: {
+                    HStack(spacing: 6) {
+                        if conn.signingIn { ProgressView().tint(Theme.onColor).controlSize(.small) }
+                        Text(conn.signingIn ? L("Signing in…") : L("Sign in again")).lineLimit(1)
+                    }
+                }
+                .buttonStyle(PromptButtonStyle(primary: true))
+                .disabled(conn.signingIn)
             }
             Text(versionLine(stats)).font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
             if let disk = stats?.recordingStorage, let total = disk.total, total > 0, let used = disk.used {

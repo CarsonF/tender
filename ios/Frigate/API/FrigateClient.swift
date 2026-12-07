@@ -14,6 +14,8 @@ enum FrigateError: LocalizedError {
     case proxyBasic
     /// A proxy in front of Frigate sent the request to its login page (`ProxyLogin`).
     case proxyLogin
+    /// OAuth / SSO session expired and needs interactive sign-in again.
+    case signInRequired
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +28,7 @@ enum FrigateError: LocalizedError {
         case .untrustedCertificate: return L("The server's certificate is not trusted. Edit the server and choose Test and save to check it.")
         case .proxyBasic: return L("The proxy in front of Frigate asks for a username and password. Edit the server and enter them.")
         case .proxyLogin: return L("The proxy in front of Frigate shows its login page. Edit the server to sign in there.")
+        case .signInRequired: return L("Sign-in expired. Sign in with SSO again.")
         }
     }
 }
@@ -36,6 +39,7 @@ final class FrigateClient: @unchecked Sendable {
     let session: URLSession
     /// The server's version ("0.18.2-cfa08c5"), once connected.
     var version: String?
+    private let certificate: ClientCertificate.Choice?
     private let decoder = JSONDecoder()
     /// Requests carry a proxy's Basic sign-in (`ProxyHeaders`).
     private let sendsBasic: Bool
@@ -43,6 +47,7 @@ final class FrigateClient: @unchecked Sendable {
     /// `certificate`: the connect screen's choice while it tests, else the saved servers'.
     init(baseURL: URL, certificate: ClientCertificate.Choice? = nil) {
         self.baseURL = baseURL
+        self.certificate = certificate
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
         config.httpCookieStorage = .shared
@@ -108,8 +113,32 @@ final class FrigateClient: @unchecked Sendable {
                     var body: [String: Any] = ["messages": messages, "stream": true]
                     if let toolDecisions { body["tool_decisions"] = toolDecisions }
                     req.httpBody = try JSONSerialization.data(withJSONObject: body)
-                    let (bytes, response) = try await session.bytes(for: req)
+                    let sentToken: String?
+                    do {
+                        sentToken = try await OAuthAuth.apply(to: &req, choice: self.certificate)
+                    } catch OAuthError.signInRequired {
+                        throw FrigateError.signInRequired
+                    }
+                    var (bytes, response) = try await session.bytes(for: req)
+                    if let http = response as? HTTPURLResponse,
+                       OAuthAuth.applies(to: req.url, choice: self.certificate),
+                       OAuthAuth.isAuthChallenge(http, for: req.url, choice: self.certificate) {
+                        let refreshed: String?
+                        do {
+                            refreshed = try await OAuthAuth.refreshAfterUnauthorized(for: req.url, failedToken: sentToken, choice: self.certificate)
+                        } catch OAuthError.signInRequired {
+                            throw FrigateError.signInRequired
+                        }
+                        if let refreshed {
+                            req.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
+                            (bytes, response) = try await session.bytes(for: req)
+                        }
+                    }
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        if OAuthAuth.applies(to: req.url, choice: self.certificate),
+                           OAuthAuth.isAuthChallenge(http, for: req.url, choice: self.certificate) {
+                            throw FrigateError.signInRequired
+                        }
                         var body = Data()
                         for try await b in bytes { body.append(b) }
                         let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
@@ -134,12 +163,34 @@ final class FrigateClient: @unchecked Sendable {
     func performPublic(_ req: URLRequest) async throws -> Data { try await perform(req) }
 
     private func perform(_ req: URLRequest) async throws -> Data {
-        let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(for: req) } catch {
-            if ServerTrust.isUntrusted(error, url: req.url) { throw FrigateError.untrustedCertificate }
-            throw error
+        var request = req
+        let sentToken: String?
+        do {
+            sentToken = try await OAuthAuth.apply(to: &request, choice: certificate)
+        } catch OAuthError.signInRequired {
+            throw FrigateError.signInRequired
+        }
+        var (data, response) = try await sendRequest(request)
+        if let http = response as? HTTPURLResponse,
+           OAuthAuth.applies(to: request.url, choice: certificate),
+           OAuthAuth.isAuthChallenge(http, for: request.url, body: data, choice: certificate) {
+            let refreshed: String?
+            do {
+                refreshed = try await OAuthAuth.refreshAfterUnauthorized(for: request.url, failedToken: sentToken, choice: certificate)
+            } catch OAuthError.signInRequired {
+                throw FrigateError.signInRequired
+            }
+            if let refreshed {
+                request.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
+                (data, response) = try await sendRequest(request)
+            }
         }
         guard let http = response as? HTTPURLResponse else { return data }
+        // Checked before the login page: an expired token also sends the request to the proxy's login.
+        if OAuthAuth.applies(to: request.url, choice: certificate),
+           OAuthAuth.isAuthChallenge(http, for: request.url, body: data, choice: certificate) {
+            throw FrigateError.signInRequired
+        }
         if Self.isLoginPage(http, requested: req.url) {
             // A server that signs in on the login page: its sign-in has expired.
             throw FrigateError.proxyLogin
@@ -181,6 +232,13 @@ final class FrigateClient: @unchecked Sendable {
     static func isAccessLogin(_ http: HTTPURLResponse) -> Bool {
         guard let url = http.url else { return false }
         return (url.host?.lowercased() ?? "").hasSuffix("cloudflareaccess.com") || url.path.hasPrefix("/cdn-cgi/access/login")
+    }
+
+    private func sendRequest(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        do { return try await session.data(for: req) } catch {
+            if ServerTrust.isUntrusted(error, url: req.url) { throw FrigateError.untrustedCertificate }
+            throw error
+        }
     }
 
     /// nginx's answer to http:// on a port that serves https, as Frigate's port 8971 does by default.
@@ -815,12 +873,54 @@ final class FrigateClient: @unchecked Sendable {
         return comps.url!
     }
 
+    /// Builds a WebSocket upgrade request carrying proxy headers and a fresh OAuth Bearer token.
+    func webSocketRequest(for url: URL) async -> URLRequest {
+        (await webSocketRequestWithToken(for: url)).request
+    }
+
+    func webSocketRequestWithToken(for url: URL) async -> (request: URLRequest, token: String?) {
+        var req = URLRequest(url: url)
+        ProxyHeaders.apply(to: &req, choice: certificate)
+        let token = try? await OAuthAuth.validToken(for: url, choice: certificate)
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return (req, token)
+    }
+
     /// Downloads a file to a temporary location with the given name. `progress` gets the bytes
     /// received and expected (0 when the server does not say) as they come in.
     func download(_ url: URL, fileName: String, progress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> URL {
         let delegate = progress.map { DownloadProgress(report: $0) }
-        let (tmp, response) = try await session.download(from: url, delegate: delegate)
+        var req = URLRequest(url: url)
+        let sentToken: String?
+        do {
+            sentToken = try await OAuthAuth.apply(to: &req, choice: certificate)
+        } catch OAuthError.signInRequired {
+            throw FrigateError.signInRequired
+        }
+        var (tmp, response) = try await session.download(for: req, delegate: delegate)
+        if let http = response as? HTTPURLResponse,
+           OAuthAuth.applies(to: url, choice: certificate),
+           OAuthAuth.isAuthChallenge(http, for: url, choice: certificate) {
+            try? FileManager.default.removeItem(at: tmp)
+            let refreshed: String?
+            do {
+                refreshed = try await OAuthAuth.refreshAfterUnauthorized(for: url, failedToken: sentToken, choice: certificate)
+            } catch OAuthError.signInRequired {
+                throw FrigateError.signInRequired
+            }
+            if let refreshed {
+                req.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
+                (tmp, response) = try await session.download(for: req, delegate: delegate)
+            } else {
+                throw FrigateError.signInRequired
+            }
+        }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: tmp)
+            if OAuthAuth.applies(to: url, choice: certificate),
+               OAuthAuth.isAuthChallenge(http, for: url, choice: certificate) {
+                throw FrigateError.signInRequired
+            }
             throw FrigateError.http(http.statusCode, nil)
         }
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)

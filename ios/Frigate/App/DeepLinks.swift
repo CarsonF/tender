@@ -10,7 +10,8 @@ import SwiftUI
 ///   frigate://event/<review id>[?server=<name>]       open a review item
 extension AppModel {
     func handle(_ url: URL) async {
-        guard url.scheme == "frigate" else { return }
+        // OAuth callbacks (`frigate://oauth/callback?...`) are handled by ASWebAuthenticationSession.
+        guard url.scheme == "frigate", url.host != "oauth" else { return }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func q(_ name: String) -> String? { items.first { $0.name == name }?.value }
         let arg = url.pathComponents.dropFirst().first

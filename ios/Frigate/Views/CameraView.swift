@@ -1352,14 +1352,14 @@ struct PTZControls: View {
         .task {
             if let i = try? await client.get(PTZInfo.self, "api/\(camera)/ptz/info"), i.features != nil { info = i }
         }
-        .onAppear {
-            var comps = URLComponents(url: client.url("ws"), resolvingAgainstBaseURL: false)!
-            comps.scheme = client.baseURL.scheme == "https" ? "wss" : "ws"
-            let task = client.session.webSocketTask(with: comps.url!)
+        .task {
+            let req = await client.webSocketRequest(for: client.socketURL("ws"))
+            guard !Task.isCancelled else { return }
+            let task = client.session.webSocketTask(with: req)
             task.resume()
             socket = task
         }
-        .onDisappear { socket?.cancel(with: .goingAway, reason: nil) }
+        .onDisappear { socket?.cancel(with: .goingAway, reason: nil); socket = nil }
     }
 
     private func send(_ command: String) {

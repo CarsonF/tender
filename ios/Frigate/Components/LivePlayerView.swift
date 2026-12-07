@@ -246,8 +246,14 @@ struct WebLivePlayerView: UIViewRepresentable {
         }
         // A tile plays one way only: the snapshot underneath stays when it fails.
         if fill { modes = [modes[0]] }
-        // MSE already failed in the native player (its connection, say).
-        if state.nativeFailed && modes.count > 1 { modes.removeAll { $0 == "mse" } }
+        let oauthActive = OAuthAuth.applies(to: client.baseURL)
+        // Browser JS WebSockets cannot send Authorization: Bearer headers: route WebRTC signaling
+        // (and fallback snapshots) through the app's native authenticated transport when OAuth is active.
+        let useRelay = state.talking || oauthActive
+        // MSE already failed in the native player (its connection, say), or OAuth is active (browser
+        // JS cannot attach Bearer headers to MSE WebSockets; NativeLivePlayer handles MSE natively).
+        if (state.nativeFailed || oauthActive) && modes.count > 1 { modes.removeAll { $0 == "mse" } }
+        if oauthActive && modes == ["mse"] { modes = fill ? ["webrtc"] : ["webrtc", "mjpeg"] }
         // Talking needs WebRTC (the only transport that sends audio back).
         if state.talking { modes = ["webrtc"] }
         let params: [String: Any] = [
@@ -259,6 +265,7 @@ struct WebLivePlayerView: UIViewRepresentable {
             "muted": state.muted,
             "fit": fill ? "cover" : "contain",
             "talk": state.talking,
+            "relay": useRelay,
         ]
         let json = String(data: (try? JSONSerialization.data(withJSONObject: params)) ?? Data(), encoding: .utf8) ?? "{}"
         state.status = "Connecting"
@@ -269,9 +276,9 @@ struct WebLivePlayerView: UIViewRepresentable {
         let cookies = HTTPCookieStorage.shared.cookies(for: client.baseURL) ?? []
         let html = Self.html.replacingOccurrences(of: "__PARAMS__", with: json)
         // The microphone needs a secure page, and a plain http:// server is not one; localhost is.
-        // While talking the page runs from localhost and the WebRTC handshake goes through the
-        // app (see Coordinator), so the page itself never talks to the server.
-        let base = state.talking ? URL(string: "http://localhost/")! : client.baseURL
+        // While talking or using OAuth, the page runs from localhost and WebRTC signaling goes
+        // through the app (see Coordinator), so the page itself never talks to the server.
+        let base = useRelay ? URL(string: "http://localhost/")! : client.baseURL
         Task { @MainActor in
             for c in cookies { await store.setCookie(c) }
             web.loadHTMLString(html, baseURL: base)
@@ -286,6 +293,9 @@ struct WebLivePlayerView: UIViewRepresentable {
         var loadStarted = Date()
         weak var webView: WKWebView?
         private var signal: URLSessionWebSocketTask?
+        private var openingSignal: Task<Void, Never>?
+        private var pendingSignals: [String] = []
+        private var retriedSignalAuth = false
 
         init(state: LivePlayerState, client: FrigateClient, camera: String) {
             self.state = state
@@ -318,38 +328,94 @@ struct WebLivePlayerView: UIViewRepresentable {
             decisionHandler(type == .microphone ? .grant : .deny)
         }
 
-        /// Relays the page's WebRTC handshake to go2rtc over a websocket opened by the app.
+        /// Relays the page's WebRTC handshake to go2rtc over a websocket opened by the app
+        /// (carrying client certificates, proxy headers, and OAuth Bearer tokens).
         @MainActor func sendSignal(_ message: [String: Any]) {
-            if signal == nil {
-                let stream = state.stream.isEmpty ? camera : state.stream
-                let task = client.session.webSocketTask(with: client.liveSocketURL(stream: stream, mode: "webrtc"))
-                signal = task
-                task.resume()
-                Task { @MainActor [weak self] in
-                    while true {
-                        guard let msg = try? await task.receive() else { break }
-                        guard case .string(let text) = msg else { continue }
-                        _ = try? await self?.webView?.evaluateJavaScript("onSignal(\(text))")
-                    }
-                    if self?.signal === task {
-                        _ = try? await self?.webView?.evaluateJavaScript("onSignal({type:'error', value:'connection closed'})")
-                    }
-                }
-            }
             guard let data = try? JSONSerialization.data(withJSONObject: message),
                   let text = String(data: data, encoding: .utf8) else { return }
-            signal?.send(.string(text)) { _ in }
+            if let task = signal {
+                task.send(.string(text)) { _ in }
+                return
+            }
+            pendingSignals.append(text)
+            guard openingSignal == nil else { return }
+            retriedSignalAuth = false
+            openingSignal = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let stream = self.state.stream.isEmpty ? self.camera : self.state.stream
+                let wsURL = self.client.liveSocketURL(stream: stream, mode: "webrtc")
+                let (req, token) = await self.client.webSocketRequestWithToken(for: wsURL)
+                guard !Task.isCancelled else { self.openingSignal = nil; return }
+                self.openingSignal = nil
+                self.openSignalSocket(request: req, sentToken: token, wsURL: wsURL)
+            }
+        }
+
+        @MainActor private func openSignalSocket(request: URLRequest, sentToken: String?, wsURL: URL) {
+            let task = client.session.webSocketTask(with: request)
+            signal = task
+            task.resume()
+            let queued = pendingSignals
+            pendingSignals = []
+            for text in queued { task.send(.string(text)) { _ in } }
+            Task { @MainActor [weak self] in
+                while true {
+                    let msg: URLSessionWebSocketTask.Message
+                    do { msg = try await task.receive() } catch {
+                        if let self, self.signal === task, !self.retriedSignalAuth,
+                           let http = task.response as? HTTPURLResponse,
+                           OAuthAuth.applies(to: wsURL), OAuthAuth.isAuthChallenge(http, for: wsURL) {
+                            self.retriedSignalAuth = true
+                            if (try? await OAuthAuth.refreshAfterUnauthorized(for: wsURL, failedToken: sentToken)) != nil,
+                               self.signal === task {
+                                task.cancel(with: .goingAway, reason: nil)
+                                self.signal = nil
+                                // Restart WebRTC handshake on JS side so it opens with the refreshed token.
+                                _ = try? await self.webView?.evaluateJavaScript("onSignal({type:'reauth'})")
+                                return
+                            }
+                        }
+                        break
+                    }
+                    guard case .string(let text) = msg else { continue }
+                    _ = try? await self?.webView?.evaluateJavaScript("onSignal(\(text))")
+                }
+                if self?.signal === task {
+                    self?.signal = nil
+                    _ = try? await self?.webView?.evaluateJavaScript("onSignal({type:'error', value:'connection closed'})")
+                }
+            }
         }
 
         func closeSignal() {
+            openingSignal?.cancel()
+            openingSignal = nil
+            pendingSignals = []
             signal?.cancel(with: .goingAway, reason: nil)
             signal = nil
+        }
+
+        @MainActor private func fetchSnapshot() {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let data = try await self.client.data("api/\(self.camera)/latest.jpg", query: ["height": "720"])
+                    let b64 = data.base64EncodedString()
+                    _ = try? await self.webView?.evaluateJavaScript("onSnapshot('data:image/jpeg;base64,\(b64)')")
+                } catch {
+                    _ = try? await self.webView?.evaluateJavaScript("onSnapshotError()")
+                }
+            }
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any] else { return }
             if let s = body["signal"] as? [String: Any] {
                 Task { @MainActor in sendSignal(s) }
+                return
+            }
+            if body["snapshot"] != nil {
+                Task { @MainActor in fetchSnapshot() }
                 return
             }
             if let err = body["micError"] as? String {
@@ -515,6 +581,7 @@ async function onSignal(msg){
   if (!pc) return;
   if (msg.type === 'webrtc/answer') await pc.setRemoteDescription({type: 'answer', sdp: msg.value});
   else if (msg.type === 'webrtc/candidate' && msg.value) { try { await pc.addIceCandidate({candidate: msg.value, sdpMid: '0'}); } catch(e) {} }
+  else if (msg.type === 'reauth') { idx--; next(); }
   else if (msg.type === 'error') next(msg.value);
 }
 async function startWebRTC(){
@@ -539,7 +606,7 @@ async function startWebRTC(){
     video.play().catch(()=>{});
   };
   const send = (o) => {
-    if (P.talk) post({signal: o});
+    if (P.relay) post({signal: o});
     else if (ws && ws.readyState === 1) ws.send(JSON.stringify(o));
   };
   pc.onicecandidate = (e) => send({type: 'webrtc/candidate', value: e.candidate ? e.candidate.candidate : ''});
@@ -548,11 +615,25 @@ async function startWebRTC(){
     await pc.setLocalDescription(o);
     send({type: 'webrtc/offer', value: o.sdp});
   };
-  if (P.talk) { offer(); return; }
+  if (P.relay) { offer(); return; }
   ws = new WebSocket(P.webrtc);
   ws.onopen = offer;
   ws.onmessage = (ev) => onSignal(JSON.parse(ev.data));
   ws.onerror = () => next('websocket error');
+}
+
+function onSnapshot(dataUrl){
+  if (stopped || !img) return;
+  img.onload = () => { if (!playingNow) markPlaying('mjpeg'); };
+  img.src = dataUrl;
+  snapFails = 0;
+  snapTimer = setTimeout(() => { if (!stopped && img) post({snapshot: true}); }, 1000);
+}
+function onSnapshotError(){
+  if (stopped || !img) return;
+  snapFails++;
+  if (!playingNow && snapFails >= 5) { next('snapshots failed'); return; }
+  snapTimer = setTimeout(() => { if (!stopped && img) post({snapshot: true}); }, 1000);
 }
 
 // Last resort: refresh a still image every second. A failed request keeps the previous
@@ -569,6 +650,11 @@ function startMJPEG(){
   img = document.createElement('img');
   document.body.appendChild(img);
   post({audio: false});
+  if (P.relay) {
+    post({snapshot: true});
+    if (P.modes.length > 1) retryTimer = setTimeout(() => { if (!stopped) { idx = -1; playingNow = false; next(); } }, 30000);
+    return;
+  }
   const tick = async () => {
     if (stopped || !img) return;
     try {

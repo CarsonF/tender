@@ -200,47 +200,68 @@ struct ServersView: View {
 
     private func serverRow(_ conn: ServerConnection) -> some View {
         let active = model.scope == .server(conn.server.id)
-        return HStack(spacing: 4) {
-            Button {
-                model.scope = .server(conn.server.id)
-                model.tab = .live
-            } label: {
-                HStack(spacing: 12) {
-                    Text(conn.server.initial)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(Theme.onTint)
-                        .frame(width: 40, height: 40)
-                        .background(conn.server.tint, in: RoundedRectangle(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(conn.server.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                            StatusDot(color: statusColor(conn))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 4) {
+                Button {
+                    model.scope = .server(conn.server.id)
+                    model.tab = .live
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(conn.server.initial)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(Theme.onTint)
+                            .frame(width: 40, height: 40)
+                            .background(conn.server.tint, in: RoundedRectangle(cornerRadius: 10))
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(conn.server.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                                StatusDot(color: statusColor(conn))
+                            }
+                            Text(conn.metaLine).font(.system(size: 13)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            Text(ServerConfig.displayAddress(conn.usingRemote ? (conn.server.remoteURL ?? conn.server.url) : conn.server.url))
+                                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                         }
-                        Text(conn.metaLine).font(.system(size: 13)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                        Text(ServerConfig.displayAddress(conn.usingRemote ? (conn.server.remoteURL ?? conn.server.url) : conn.server.url))
-                            .font(.system(size: 12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if active {
+                            Image(systemName: "checkmark").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.accent)
+                                .accessibilityLabel("Active server")
+                        }
                     }
-                    Spacer(minLength: 0)
-                    if active {
-                        Image(systemName: "checkmark").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.accent)
-                            .accessibilityLabel("Active server")
-                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                // The server's settings: its connection (address, sign-in) and Frigate's own settings.
+                NavigationLink {
+                    ServerSettingsView(serverID: conn.server.id)
+                } label: {
+                    // The same size as the sidebar's buttons.
+                    Image(systemName: "gearshape").font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                        .frame(width: 48, height: 48)
+                        .background(Theme.control, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("Settings of \(conn.server.name)"))
             }
-            .buttonStyle(.plain)
-            // The server's settings: its connection (address, sign-in) and Frigate's own settings.
-            NavigationLink {
-                ServerSettingsView(serverID: conn.server.id)
-            } label: {
-                // The same size as the sidebar's buttons.
-                Image(systemName: "gearshape").font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.textSecondary)
-                    .frame(width: 48, height: 48)
-                    .background(Theme.control, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlBorder, lineWidth: 1))
+            if conn.status == .needsSignIn {
+                HStack(spacing: 8) {
+                    Text(conn.signInError ?? L("Your SSO session expired."))
+                        .font(.system(size: 12))
+                        .foregroundStyle(conn.signInError == nil ? Theme.warning : Theme.destructive)
+                        .lineLimit(2)
+                    Spacer(minLength: 6)
+                    Button { Task { await conn.signInWithSSO() } } label: {
+                        HStack(spacing: 6) {
+                            if conn.signingIn { ProgressView().controlSize(.small) }
+                            Text(conn.signingIn ? L("Signing in…") : L("Sign in again")).lineLimit(1).fixedSize()
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(conn.signingIn)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L("Settings of \(conn.server.name)"))
         }
         .padding(14)
         .card(border: active ? Theme.accent : Theme.cardBorder)
@@ -249,7 +270,7 @@ struct ServersView: View {
     private func statusColor(_ conn: ServerConnection) -> Color {
         switch conn.status {
         case .online: return Theme.online
-        case .connecting: return Theme.warning
+        case .connecting, .needsSignIn: return Theme.warning
         case .offline: return Theme.offline
         }
     }

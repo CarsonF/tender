@@ -565,7 +565,11 @@ struct PushSettingsView: View {
             } else if !on && conn.client == nil {
                 // Turning on needs the server: the app asks Frigate for its key.
                 Group {
-                    if case .connecting = conn.status { Text(L("Connecting…")) } else { Text(L("The server is offline.")) }
+                    switch conn.status {
+                    case .connecting: Text(L("Connecting…"))
+                    case .needsSignIn: Text(L("Sign-in required"))
+                    default: Text(L("The server is offline."))
+                    }
                 }
                 .font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
             }

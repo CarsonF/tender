@@ -235,11 +235,18 @@ enum ClientCertificate {
         let trusted: Set<String>
         /// The extra headers chosen on the connect screen (`ProxyHeaders`).
         let headers: [String: String]
+        /// Transient OAuth access token obtained on the connect screen before saving.
+        let oauthToken: String?
+        /// When true, `hosts` use `oauthToken` (or none) instead of any saved OAuth session.
+        let overridesOAuth: Bool
 
-        init(_ identity: SecIdentity?, trusted: Set<String> = [], headers: [String: String] = [:], for urls: [URL]) {
+        init(_ identity: SecIdentity?, trusted: Set<String> = [], headers: [String: String] = [:],
+             oauthToken: String? = nil, overridesOAuth: Bool = false, for urls: [URL]) {
             self.identity = identity
             self.trusted = trusted
             self.headers = headers
+            self.oauthToken = oauthToken
+            self.overridesOAuth = overridesOAuth
             hosts = Set(urls.compactMap { $0.host?.lowercased() })
         }
     }
@@ -259,6 +266,7 @@ enum ClientCertificate {
             return old.count != map.count || map.contains { host, identity in old[host] !== identity }
         }
         if ServerTrust.update(servers: servers) { changed = true }
+        if OAuthAuth.update(servers: servers) { changed = true }
         // A server's connections are new with its FrigateClient; the recordings proxy keeps its own.
         if changed { HLSProxy.shared.renewSessions() }
     }
@@ -273,10 +281,13 @@ enum ClientCertificate {
         return byHost.withLock { $0[host] }
     }
 
-    /// True when requests to `url` carry a certificate or extra headers (`ProxyHeaders`), or meet a
-    /// server certificate trusted in the app (`ServerTrust`).
+    /// True when requests to `url` carry a certificate, extra headers (`ProxyHeaders`), or OAuth
+    /// Bearer token (`OAuthAuth`), or meet a server certificate trusted in the app (`ServerTrust`).
     static func applies(to url: URL) -> Bool {
-        (url.host.map { identity(forHost: $0) != nil } ?? false) || ServerTrust.applies(to: url) || ProxyHeaders.applies(to: url)
+        (url.host.map { identity(forHost: $0) != nil } ?? false)
+            || ServerTrust.applies(to: url)
+            || ProxyHeaders.applies(to: url)
+            || OAuthAuth.applies(to: url)
     }
 
     /// The address to give AVFoundation, which cannot present a certificate, accept one trusted in
@@ -325,9 +336,10 @@ enum ClientCertificate {
     }
 }
 
-/// Session delegate that presents the client certificate. `shared` for the app's URL sessions; the
-/// connect screen's test sessions get one with its choice.
-final class ClientCertificateDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+/// Session delegate that presents the client certificate and prevents OAuth-protected requests
+/// from silently following redirects to third-party login pages. `shared` for the app's URL
+/// sessions; the connect screen's test sessions get one with its choice.
+final class ClientCertificateDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = ClientCertificateDelegate()
 
     private let choice: ClientCertificate.Choice?
@@ -337,6 +349,19 @@ final class ClientCertificateDelegate: NSObject, URLSessionDelegate, @unchecked 
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let (disposition, credential) = ClientCertificate.answer(challenge, choice: choice)
         completionHandler(disposition, credential)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        let original = task.originalRequest?.url ?? task.currentRequest?.url
+        if OAuthAuth.applies(to: original, choice: choice),
+           OAuthAuth.isAuthRedirect(response, originalURL: original) {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 

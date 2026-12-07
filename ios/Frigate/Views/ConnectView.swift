@@ -51,9 +51,19 @@ struct ConnectView: View {
     @State private var results: [Field: AddressResult] = [:]
     /// One address worked and the other did not: the next press saves anyway.
     @State private var saveAnyway = false
+    /// OAuth / SSO state as changed here; saved with the server.
+    @State private var oauthChange: OAuthChange = .keep
+    /// Discovered OIDC configuration from the server (RFC 9728), before or during sign-in.
+    @State private var discoveredOAuth: OAuthConfig?
+    /// Optional manual OIDC override fields, collapsed by default.
+    @State private var showManualOIDC = false
+    @State private var manualIssuer = ""
+    @State private var manualClientId = ""
+    @State private var signingIn = false
+    @State private var confirmRemoveOAuth = false
     @FocusState private var focus: Field?
 
-    enum Field { case name, url, user, password, remote }
+    enum Field { case name, url, user, password, remote, oidcIssuer, oidcClientId }
 
     enum SignIn: Hashable { case frigate, basic, page }
 
@@ -77,6 +87,27 @@ struct ConnectView: View {
         case set(file: Data, password: String, identity: SecIdentity)
         case remove
     }
+
+    enum OAuthChange {
+        case keep
+        case set(OAuthSession)
+        case remove
+    }
+
+    /// The OAuth session the server will have when saved.
+    private var effectiveOAuth: OAuthSession? {
+        switch oauthChange {
+        case .keep: return existing.flatMap { OAuthAuth.stored(for: $0.id) }
+        case .set(let session): return session
+        case .remove: return nil
+        }
+    }
+
+    private var hasValidOAuth: Bool {
+        effectiveOAuth?.hasCredentials == true
+    }
+
+    private var hasOAuth: Bool { effectiveOAuth != nil || discoveredOAuth != nil }
 
     /// The certificate the server will have when saved.
     private var certificateIdentity: SecIdentity? {
@@ -113,10 +144,13 @@ struct ConnectView: View {
                         field("Remote URL", text: $remoteURL, placeholder: "nvr.example.com", field: .remote, keyboard: .URL)
                         resultLine(.remote)
                     }
+                    // Shown once found: Test and save discovers it (RFC 9728), or it is set under Advanced.
+                    if hasOAuth { ssoSection }
                     advancedRow
                     if showAdvanced {
                         certificateRow
                         headersSection
+                        if !hasOAuth { ssoSection }
                     }
                 }
 
@@ -137,7 +171,7 @@ struct ConnectView: View {
                         .frame(maxWidth: .infinity).frame(height: 52)
                         .background(Theme.accent.opacity(canSave ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 14))
                     }
-                    .disabled(!canSave || testing)
+                    .disabled(!canSave || testing || signingIn)
                     Text("Credentials are stored in the iOS Keychain")
                         .font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
                     if existing != nil {
@@ -175,6 +209,15 @@ struct ConnectView: View {
             Button("Remove", role: .destructive) { certificate = .remove }
         } message: {
             Text("It is removed when you save. The file you added it from stays where it is.")
+        }
+        .alert("Sign out of SSO?", isPresented: $confirmRemoveOAuth) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign out", role: .destructive) {
+                oauthChange = .remove
+                resetResults()
+            }
+        } message: {
+            Text("SSO tokens are removed when you save.")
         }
         .fileImporter(isPresented: $importingCertificate, allowedContentTypes: [.pkcs12]) { result in
             guard case .success(let url) = result else { return }
@@ -226,7 +269,10 @@ struct ConnectView: View {
                 Text("\(cert.name) uses a certificate that this device does not trust. Frigate makes one itself for port 8971. Trust it only if this is your server.\n\nSHA-256: \(cert.displayFingerprint)")
             }
         }
-        .onChange(of: [url, remoteURL, username, password]) { resetResults() }
+        .onChange(of: [url, remoteURL, username, password, manualIssuer, manualClientId]) { resetResults() }
+        .onChange(of: url) {
+            if existing == nil, case .keep = oauthChange { discoveredOAuth = nil }
+        }
         .onChange(of: headers) { resetResults() }
         .onChange(of: useRemote) { resetResults() }
         .sheet(item: $loginPage) { page in
@@ -295,7 +341,7 @@ struct ConnectView: View {
                         signIn = .frigate
                     }
                 } else if let address = loginAddress {
-                    loginPage = LoginPage(address: address, choice: testChoice(for: [address]), thenSave: false)
+                    loginPage = LoginPage(address: address, choice: makeChoice(for: [address]), thenSave: false)
                 }
             }
             .font(.system(size: 15, weight: .medium))
@@ -311,11 +357,6 @@ struct ConnectView: View {
         return remote ?? ServerConfig.normalizedURL(url)
     }
 
-    /// The certificate, trusted certificates and headers chosen here, for a test of `urls`.
-    private func testChoice(for urls: [URL]) -> ClientCertificate.Choice {
-        let sent = ProxyHeaders.with(ProxyHeaders.dictionary(headers), basic: basicAuth, user: username, password: password)
-        return ClientCertificate.Choice(certificateIdentity, trusted: trusted, headers: sent, for: urls)
-    }
 
     private var title: String {
         if isOnboarding { return L("Connect to Frigate") }
@@ -352,6 +393,120 @@ struct ConnectView: View {
             }
         }
         .frame(minHeight: 44)
+    }
+
+    /// OIDC / OAuth 2.0 single sign-on: auto-discovered via RFC 9728 on Test and save, with an
+    /// optional manual override tucked away behind the Manual button.
+    private var ssoSection: some View {
+        let session = effectiveOAuth
+        let signedIn = session?.hasCredentials == true
+        let expired = session != nil && !signedIn
+        let host = session?.config.issuerHost ?? discoveredOAuth?.issuerHost
+        let hasManualIssuer = !manualIssuer.trimmingCharacters(in: .whitespaces).isEmpty
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Single sign-on").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
+                    Group {
+                        if signedIn, let host {
+                            Text(L("Signed in via \(host)")).foregroundStyle(Theme.online)
+                        } else if expired, let host {
+                            Text(L("Sign-in expired · \(host)")).foregroundStyle(Theme.warning)
+                        } else if let host {
+                            Text(L("Found \(host)")).foregroundStyle(Theme.textSecondary)
+                        } else {
+                            Text("Auto-discovered from the server").foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                }
+                Spacer()
+                if signingIn {
+                    ProgressView()
+                } else if signedIn {
+                    Button("Sign out", role: .destructive) { confirmRemoveOAuth = true }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.destructive)
+                        .lineLimit(1).fixedSize()
+                } else if expired || discoveredOAuth != nil {
+                    Button(expired ? L("Sign in again") : L("Sign in")) { Task { await signInWithSSO() } }
+                        .font(.system(size: 15, weight: .semibold))
+                        .disabled(testing)
+                        .lineLimit(1).fixedSize()
+                } else {
+                    Button(showManualOIDC ? L("Hide") : L("Manual")) { withAnimation { showManualOIDC.toggle() } }
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1).fixedSize()
+                }
+            }
+            .frame(minHeight: 44)
+            if showManualOIDC && !signedIn {
+                field("OIDC issuer URL", text: $manualIssuer, placeholder: "https://auth.example.com/application/o/frigate/", field: .oidcIssuer, keyboard: .URL)
+                field("Client ID", text: $manualClientId, placeholder: OAuthAuth.defaultClientId, field: .oidcClientId)
+                if hasManualIssuer {
+                    Button { Task { await signInWithSSO() } } label: {
+                        HStack(spacing: 8) {
+                            if signingIn { ProgressView().controlSize(.small) }
+                            Text(signingIn ? L("Signing in…") : L("Sign in with SSO")).lineLimit(1)
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.accent.opacity(0.6), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(signingIn || testing)
+                }
+            }
+        }
+    }
+
+    /// The certificate, trusted certificates, headers and OAuth token chosen here, for a test of `urls`.
+    private func makeChoice(for urls: [URL]) -> ClientCertificate.Choice {
+        let sent = ProxyHeaders.with(ProxyHeaders.dictionary(headers), basic: basicAuth, user: username, password: password)
+        let token: String?, overrides: Bool
+        switch oauthChange {
+        case .set(let session): (token, overrides) = (session.accessToken, true)
+        case .remove: (token, overrides) = (nil, true)
+        // A new server has no saved token to fall back on.
+        case .keep: (token, overrides) = (nil, existing == nil)
+        }
+        return ClientCertificate.Choice(certificateIdentity, trusted: trusted, headers: sent,
+                                        oauthToken: token, overridesOAuth: overrides, for: urls)
+    }
+
+    private func signInWithSSO() async {
+        focus = nil
+        error = nil
+        signingIn = true
+        defer { signingIn = false }
+        let guesses = ServerAddress.candidates(url)
+        let remoteGuesses = (useRemote && !remoteURL.trimmingCharacters(in: .whitespaces).isEmpty) ? ServerAddress.candidates(remoteURL) : []
+        let choice = makeChoice(for: guesses + remoteGuesses)
+        do {
+            let config: OAuthConfig
+            let trimmedIssuer = manualIssuer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if showManualOIDC && !trimmedIssuer.isEmpty {
+                config = try await OAuthAuth.discoverOIDC(issuer: trimmedIssuer, clientId: manualClientId, certificate: choice)
+            } else if let known = discoveredOAuth ?? effectiveOAuth?.config {
+                config = known
+            } else if let candidate = guesses.first, let auto = await OAuthAuth.discover(for: candidate, certificate: choice) {
+                config = auto
+            } else {
+                throw OAuthError.discoveryFailed(nil)
+            }
+            let session = try await OAuthAuth.authorize(config: config, certificate: choice)
+            discoveredOAuth = config
+            oauthChange = .set(session)
+            showManualOIDC = false
+            resetResults()
+        } catch OAuthError.cancelled {
+            // Dismissed by the user: leave the form ready to retry without showing an error.
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
     }
 
     /// Extra headers for a proxy or tunnel in front of Frigate that lets requests through only
@@ -571,6 +726,11 @@ struct ConnectView: View {
         remoteURL = s.remoteURL ?? ""
         useRemote = !(s.remoteURL ?? "").isEmpty
         headers = ProxyHeaders.stored(for: s.id)
+        if let savedOAuth = OAuthAuth.stored(for: s.id) {
+            discoveredOAuth = savedOAuth.config
+            manualIssuer = savedOAuth.issuer
+            manualClientId = savedOAuth.clientId
+        }
     }
 
     /// Tries the addresses (and the remote ones) at once.
@@ -598,10 +758,25 @@ struct ConnectView: View {
         let wantsRemote = useRemote && !remoteURL.trimmingCharacters(in: .whitespaces).isEmpty
         let remoteGuesses = wantsRemote ? ServerAddress.candidates(remoteURL) : []
         if wantsRemote && remoteGuesses.isEmpty { error = FrigateError.invalidURL.localizedDescription; return }
-        // The test uses the certificates chosen here (or none), before anything is saved.
-        let sent = ProxyHeaders.with(ProxyHeaders.dictionary(headers), basic: basicAuth, user: username, password: password)
-        let choice = ClientCertificate.Choice(certificateIdentity, trusted: trusted, headers: sent,
-                                              for: guesses + remoteGuesses)
+        // The test uses the certificates, headers and OAuth token chosen here, before anything is saved.
+        var choice = makeChoice(for: guesses + remoteGuesses)
+        // If manual OIDC override was entered and we haven't signed in yet, sign in before probing.
+        let trimmedManualIssuer = manualIssuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if showManualOIDC && !trimmedManualIssuer.isEmpty && !hasValidOAuth {
+            do {
+                let manualConfig = try await OAuthAuth.discoverOIDC(issuer: trimmedManualIssuer, clientId: manualClientId, certificate: choice)
+                discoveredOAuth = manualConfig
+                let session = try await OAuthAuth.authorize(config: manualConfig, certificate: choice)
+                oauthChange = .set(session)
+                showManualOIDC = false
+                choice = makeChoice(for: guesses + remoteGuesses)
+            } catch OAuthError.cancelled {
+                return
+            } catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                return
+            }
+        }
         var (localReach, remoteReach) = await reach(guesses, remoteGuesses, timeout: 4, certificate: choice)
         // Nothing replied at all (each try timed out): often a slow or new connection, such as the
         // first request on mobile data. Once more with longer to answer.
@@ -637,6 +812,22 @@ struct ConnectView: View {
                 ? L("No Frigate server answered at \(host). Check the address, or add the port (for example :8971).")
                 : L("No Frigate server answered at \(host). Check the address and port.")
             return
+        }
+        // RFC 9728 auto-discovered SSO (or expired manual OIDC): seamlessly sign in if needed.
+        if let oauthConfig = localReach.oauth ?? remoteReach.oauth ?? (hasValidOAuth ? nil : effectiveOAuth?.config) {
+            discoveredOAuth = oauthConfig
+            if !hasValidOAuth {
+                do {
+                    let session = try await OAuthAuth.authorize(config: oauthConfig, certificate: choice)
+                    oauthChange = .set(session)
+                    choice = makeChoice(for: guesses + remoteGuesses)
+                } catch OAuthError.cancelled {
+                    return
+                } catch {
+                    self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    return
+                }
+            }
         }
         var server = existing ?? ServerConfig(id: draftID, name: "", url: "")
         server.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? (base.host ?? "Frigate") : name.trimmingCharacters(in: .whitespaces)
@@ -706,6 +897,12 @@ struct ConnectView: View {
         ProxyHeaders.save(headers, for: server.id)
         if signIn == .page { ProxyLogin.save(server) }
         else if existing?.webLogin == true, let existing { Task { await ProxyLogin.signOut(existing) } }
+        switch oauthChange {
+        case .keep: break
+        case .set(let session): OAuthAuth.save(session, for: server.id)
+        case .remove: OAuthAuth.remove(for: server.id)
+        }
+        oauthChange = .keep
         model.save(server, password: password.isEmpty ? nil : password)
         // The notification extension fetches thumbnails with the server's headers too.
         Task { await PushManager.shared.sync(model) }

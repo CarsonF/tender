@@ -142,7 +142,7 @@ enum NotificationActions {
 
     /// Sends the pause and returns until when Frigate pauses.
     private static func pause(_ camera: String, minutes: Int, client: FrigateClient) async throws -> Date {
-        let socket = client.session.webSocketTask(with: client.socketURL("ws"))
+        let socket = client.session.webSocketTask(with: await client.webSocketRequest(for: client.socketURL("ws")))
         socket.resume()
         defer { socket.cancel(with: .goingAway, reason: nil) }
         let command = try JSONSerialization.data(withJSONObject: ["topic": camera + "/notifications/suspend", "payload": String(minutes), "retain": false])

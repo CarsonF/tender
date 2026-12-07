@@ -934,6 +934,7 @@ final class LiveConnection {
     private let stream: String
     private var subscribers: [UUID: (Event) -> Void] = [:]
     private var task: URLSessionWebSocketTask?
+    private var opening: Task<Void, Never>?
     private var parser = FMP4Parser()
     private var receiving: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
@@ -945,6 +946,7 @@ final class LiveConnection {
     private var gop: [CMSampleBuffer] = []
     private var lastSample = Date.distantPast
     private var retries = 0
+    private var retriedAuth = false
 
     private init(key: String, client: FrigateClient, stream: String) {
         self.key = key
@@ -956,7 +958,7 @@ final class LiveConnection {
         linger?.cancel()
         linger = nil
         subscribers[id] = handler
-        if task == nil { open() }
+        if task == nil && opening == nil { open() }
         // Catch up: the size, the audio, and the frames since the keyframe (only the last shown).
         if size.width > 0 { handler(.size(size)) }
         if hasAudio { handler(.audioFormat) }
@@ -983,7 +985,20 @@ final class LiveConnection {
         gotKeyframe = false
         gop = []
         parser = FMP4Parser()
-        let task = client.session.webSocketTask(with: client.liveSocketURL(stream: stream, mode: "mse"))
+        retriedAuth = false
+        opening?.cancel()
+        opening = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let wsURL = self.client.liveSocketURL(stream: self.stream, mode: "mse")
+            let (req, token) = await self.client.webSocketRequestWithToken(for: wsURL)
+            guard !Task.isCancelled, !self.subscribers.isEmpty else { self.opening = nil; return }
+            self.opening = nil
+            self.connectSocket(request: req, sentToken: token, wsURL: wsURL)
+        }
+    }
+
+    private func connectSocket(request: URLRequest, sentToken: String?, wsURL: URL) {
+        let task = client.session.webSocketTask(with: request)
         // A keyframe fragment of a high-resolution stream can exceed the 1 MB default.
         task.maximumMessageSize = 32 * 1024 * 1024
         self.task = task
@@ -994,6 +1009,27 @@ final class LiveConnection {
             while !Task.isCancelled {
                 let message: URLSessionWebSocketTask.Message
                 do { message = try await task.receive() } catch {
+                    // If the upgrade failed with HTTP 401 on an OAuth server, refresh once and reconnect.
+                    if let self, let http = task.response as? HTTPURLResponse,
+                       OAuthAuth.applies(to: wsURL), OAuthAuth.isAuthChallenge(http, for: wsURL) {
+                        let shouldRetry = await MainActor.run { () -> Bool in
+                            guard self.task === task, !self.retriedAuth, !self.subscribers.isEmpty else { return false }
+                            self.retriedAuth = true
+                            return true
+                        }
+                        if shouldRetry,
+                           let fresh = try? await OAuthAuth.refreshAfterUnauthorized(for: wsURL, failedToken: sentToken) {
+                            await MainActor.run {
+                                guard self.task === task, !self.subscribers.isEmpty else { return }
+                                self.watchdog?.cancel()
+                                self.task?.cancel(with: .goingAway, reason: nil)
+                                var retryReq = request
+                                retryReq.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+                                self.connectSocket(request: retryReq, sentToken: fresh, wsURL: wsURL)
+                            }
+                            return
+                        }
+                    }
                     // A socket closed on purpose also ends up here; only the current one counts.
                     await MainActor.run {
                         guard let self, self.task === task else { return }
@@ -1032,6 +1068,8 @@ final class LiveConnection {
     }
 
     private func closeSocket() {
+        opening?.cancel()
+        opening = nil
         receiving?.cancel()
         watchdog?.cancel()
         task?.cancel(with: .goingAway, reason: nil)

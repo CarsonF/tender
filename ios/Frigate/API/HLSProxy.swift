@@ -218,18 +218,42 @@ final class HLSProxy: @unchecked Sendable {
         }
         // Extra headers for a proxy in front of the server (`ProxyHeaders`).
         ProxyHeaders.apply(to: &req)
-        // Whole MP4 files (Frigate's exports) can be hundreds of MB: stream them through.
-        if upstream.path.hasSuffix(".mp4") && !upstream.path.contains("/init") {
-            MP4Stream(conn: conn, request: req, session: streamSession, queue: queue).start()
-            return
-        }
-        session.dataTask(with: req) { [weak self] data, response, error in
+        let baseReq = req
+        let activeSession = session
+        let activeStreamSession = streamSession
+        Task { [weak self] in
             guard let self else { return }
-            guard let http = response as? HTTPURLResponse, var body = data, error == nil else {
-                self.send(conn, status: "502 Bad Gateway", headers: [:], body: Data())
+            var authedReq = baseReq
+            let token = try? await OAuthAuth.validToken(for: upstream)
+            if let token { authedReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            // Whole MP4 files (Frigate's exports) can be hundreds of MB: stream them through.
+            if upstream.path.hasSuffix(".mp4") && !upstream.path.contains("/init") {
+                MP4Stream(conn: conn, request: authedReq, sentToken: token, session: activeStreamSession, queue: self.queue).start()
                 return
             }
-            let path = upstream.path
+            await self.forwardData(conn: conn, request: authedReq, upstream: upstream, sentToken: token,
+                                   playlistStart: playlistStart, segmentPort: segmentPort, session: activeSession)
+        }
+    }
+
+    private func forwardData(conn: NWConnection, request: URLRequest, upstream: URL, sentToken: String?,
+                             playlistStart: Double?, segmentPort: UInt16?, session: URLSession) async {
+        var req = request
+        var result = try? await session.data(for: req)
+        if let http = result?.1 as? HTTPURLResponse,
+           OAuthAuth.applies(to: upstream),
+           OAuthAuth.isAuthChallenge(http, for: upstream, body: result?.0),
+           let fresh = try? await OAuthAuth.refreshAfterUnauthorized(for: upstream, failedToken: sentToken) {
+            req.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+            result = try? await session.data(for: req)
+        }
+        guard let (data, response) = result, let http = response as? HTTPURLResponse else {
+            send(conn, status: "502 Bad Gateway", headers: [:], body: Data())
+            return
+        }
+        var body = data
+        let path = upstream.path
+        if (200..<300).contains(http.statusCode) {
             if path.hasSuffix(".mp4") && path.contains("/init") {
                 body = MP4Patch.hev1ToHvc1(body)
             } else if path.hasSuffix(".m3u8"), let text = String(data: body, encoding: .utf8) {
@@ -250,14 +274,14 @@ final class HLSProxy: @unchecked Sendable {
                 }
                 body = Data(lines.joined(separator: "\n").utf8)
             }
-            var headers: [String: String] = [:]
-            for key in ["Content-Type", "Content-Range", "Accept-Ranges", "Cache-Control"] {
-                if let v = http.value(forHTTPHeaderField: key) { headers[key] = v }
-            }
-            let reason = HTTPURLResponse.localizedString(forStatusCode: http.statusCode).capitalized
-            self.send(conn, status: "\(http.statusCode) \(reason)", headers: headers, body: req.httpMethod == "HEAD" ? Data() : body,
-                      contentLength: req.httpMethod == "HEAD" ? (http.expectedContentLength > 0 ? Int(http.expectedContentLength) : 0) : body.count)
-        }.resume()
+        }
+        var headers: [String: String] = [:]
+        for key in ["Content-Type", "Content-Range", "Accept-Ranges", "Cache-Control"] {
+            if let v = http.value(forHTTPHeaderField: key) { headers[key] = v }
+        }
+        let reason = HTTPURLResponse.localizedString(forStatusCode: http.statusCode).capitalized
+        send(conn, status: "\(http.statusCode) \(reason)", headers: headers, body: req.httpMethod == "HEAD" ? Data() : body,
+             contentLength: req.httpMethod == "HEAD" ? (http.expectedContentLength > 0 ? Int(http.expectedContentLength) : 0) : body.count)
     }
 
     private func upstreamURL(for path: String) -> URL? {
@@ -346,8 +370,24 @@ final class MP4StreamRouter: NSObject, URLSessionDataDelegate, @unchecked Sendab
         completionHandler(disposition, credential)
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        let original = task.originalRequest?.url ?? task.currentRequest?.url
+        if OAuthAuth.applies(to: original), OAuthAuth.isAuthRedirect(response, originalURL: original) {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if stream(dataTask)?.shouldRetryAfterAuthChallenge(response) == true {
+            completionHandler(.cancel)
+            return
+        }
         stream(dataTask)?.received(response)
         completionHandler(.allow)
     }
@@ -357,7 +397,7 @@ final class MP4StreamRouter: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        stream(task)?.finished(error)
+        stream(task)?.finished(task, error: error)
         remove(task)
     }
 }
@@ -368,34 +408,83 @@ final class MP4StreamRouter: NSObject, URLSessionDataDelegate, @unchecked Sendab
 /// the file is looked at.
 final class MP4Stream: @unchecked Sendable {
     private let conn: NWConnection
-    private let request: URLRequest
+    private var request: URLRequest
+    private var sentToken: String?
     private let session: URLSession
     private let queue: DispatchQueue
+    private let lock = NSLock()
     private var task: URLSessionDataTask?
     /// File offset of the next byte that arrives.
     private var offset = 0
     private var headerSent = false
+    private var retried = false
+    private var retrying = false
+    private var cancelledByClient = false
     private static let patchLimit = 64 * 1024
 
-    init(conn: NWConnection, request: URLRequest, session: URLSession, queue: DispatchQueue) {
+    init(conn: NWConnection, request: URLRequest, sentToken: String?, session: URLSession, queue: DispatchQueue) {
         self.conn = conn
         self.request = request
+        self.sentToken = sentToken
         self.session = session
         self.queue = queue
     }
 
     func start() {
-        let task = session.dataTask(with: request)
-        self.task = task
-        MP4StreamRouter.shared.add(self, for: task)
         // The player hung up (seek, done): stop downloading.
         conn.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .failed, .cancelled: self?.task?.cancel()
+            case .failed, .cancelled:
+                guard let self else { return }
+                self.lock.lock()
+                self.cancelledByClient = true
+                let currentTask = self.task
+                self.lock.unlock()
+                currentTask?.cancel()
             default: break
             }
         }
+        startTask()
+    }
+
+    private func startTask() {
+        let req = lock.withLock { request }
+        let task = session.dataTask(with: req)
+        lock.withLock { self.task = task }
+        MP4StreamRouter.shared.add(self, for: task)
         task.resume()
+    }
+
+    func shouldRetryAfterAuthChallenge(_ response: URLResponse) -> Bool {
+        guard let http = response as? HTTPURLResponse else { return false }
+        let (url, token, canRetry) = lock.withLock { () -> (URL?, String?, Bool) in
+            guard !retried, !cancelledByClient, OAuthAuth.applies(to: request.url),
+                  OAuthAuth.isAuthChallenge(http, for: request.url) else {
+                return (nil, nil, false)
+            }
+            retried = true
+            retrying = true
+            return (request.url, sentToken, true)
+        }
+        guard canRetry, let url else { return false }
+        Task { [self] in
+            let fresh = try? await OAuthAuth.refreshAfterUnauthorized(for: url, failedToken: token)
+            let shouldStart = lock.withLock { () -> Bool in
+                retrying = false
+                guard !cancelledByClient, let fresh else { return false }
+                request.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+                sentToken = fresh
+                return true
+            }
+            if shouldStart {
+                startTask()
+            } else {
+                lock.withLock { self.task = nil }
+                conn.send(content: Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                          completion: .contentProcessed { [conn] _ in conn.cancel() })
+            }
+        }
+        return true
     }
 
     func received(_ response: URLResponse) {
@@ -427,7 +516,9 @@ final class MP4Stream: @unchecked Sendable {
         if request.httpMethod != "HEAD" { conn.send(content: chunk, completion: .contentProcessed { _ in }) }
     }
 
-    func finished(_ error: Error?) {
+    func finished(_ completedTask: URLSessionTask, error: Error?) {
+        let ignore = lock.withLock { retrying || task !== completedTask }
+        if ignore { return }
         if !headerSent {
             conn.send(content: Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
                       completion: .contentProcessed { [conn] _ in conn.cancel() })

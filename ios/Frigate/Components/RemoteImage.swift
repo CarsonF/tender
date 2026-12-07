@@ -60,7 +60,16 @@ struct RemoteImage: View {
             var req = URLRequest(url: url)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             ProxyHeaders.apply(to: &req)
-            let result = try? await session.data(for: req)
+            let token = try? await OAuthAuth.validToken(for: url)
+            if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            var result = try? await session.data(for: req)
+            if let http = result?.1 as? HTTPURLResponse,
+               OAuthAuth.applies(to: url),
+               OAuthAuth.isAuthChallenge(http, for: url, body: result?.0),
+               let fresh = try? await OAuthAuth.refreshAfterUnauthorized(for: url, failedToken: token) {
+                req.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+                result = try? await session.data(for: req)
+            }
             let status = (result?.1 as? HTTPURLResponse)?.statusCode ?? 200
             if let (data, _) = result, status < 300, let img = await decode(data) {
                 image = img

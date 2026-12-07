@@ -46,12 +46,14 @@ enum ServerAddress {
     /// What trying the candidates found: the first that answers like Frigate, and whether none
     /// replied at all (each timed out or lost its connection), which is a slow or missing network
     /// as often as a wrong address. A wrong host or a closed port fails at once instead.
-    struct Reach {
+    struct Reach: Sendable {
         var url: URL?
         var noReply = false
         /// An address that answered with a certificate the system does not trust (Frigate's own
         /// on port 8971), and that certificate: the connect screen offers to trust it.
         var untrusted: (url: URL, certificate: ServerTrust.Certificate)?
+        /// Discovered OIDC configuration when the server is behind an RFC 9728 OAuth proxy.
+        var oauth: OAuthConfig?
     }
 
     /// The first of `candidates` that answers like Frigate: with its version, or asking for a
@@ -71,21 +73,20 @@ enum ServerAddress {
         // The candidates are one address in several forms (scheme, port): one host, one set of headers.
         let headers = ProxyHeaders.forHost(candidates[0].host, choice: certificate)
         if !headers.isEmpty { config.httpAdditionalHeaders = headers }
-        let delegate = certificate.map { ClientCertificateDelegate(choice: $0) } ?? .shared
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(choice: certificate), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         if candidates.count == 1 {
-            let result = await answers(candidates[0], session: session)
+            let result = await answers(candidates[0], session: session, certificate: certificate)
             switch result.answer {
             case .noReply: return Reach(url: nil, noReply: true)
             case .untrusted(let cert): return Reach(url: nil, untrusted: (result.url, cert))
             case .nothing: return Reach(url: nil)
-            default: return Reach(url: result.url)
+            default: return Reach(url: result.url, oauth: result.oauth)
             }
         }
         return await withTaskGroup(of: (Int, Tried).self) { group in
             for (i, url) in candidates.enumerated() {
-                group.addTask { (i, await answers(url, session: session)) }
+                group.addTask { (i, await answers(url, session: session, certificate: certificate)) }
             }
             var results = [Tried?](repeating: nil, count: candidates.count)
             var graceStarted = false
@@ -97,12 +98,13 @@ enum ServerAddress {
                 if i < 0 {
                     // Grace is over: the best that answered.
                     group.cancelAll()
-                    return Reach(url: results.first { $0?.answer == .frigate }??.url)
+                    let best = results.first { $0?.answer == .frigate } ?? nil
+                    return Reach(url: best?.url, oauth: best?.oauth)
                 }
                 results[i] = tried
                 for r in results {
                     guard let r else { break }          // a better guess is still out
-                    if r.answer == .frigate { group.cancelAll(); return Reach(url: r.url) }
+                    if r.answer == .frigate { group.cancelAll(); return Reach(url: r.url, oauth: r.oauth) }
                 }
                 if tried.answer == .frigate, !graceStarted {
                     graceStarted = true
@@ -117,11 +119,15 @@ enum ServerAddress {
     private enum Answer: Equatable { case frigate, other, noReply, nothing, untrusted(ServerTrust.Certificate) }
 
     /// An answer, and the address that gave it (https:// where http:// met an https port).
-    private struct Tried { var answer: Answer; var url: URL }
+    private struct Tried { var answer: Answer; var url: URL; var oauth: OAuthConfig? = nil }
 
-    private static func answers(_ base: URL, session: URLSession) async -> Tried {
+    private static func answers(_ base: URL, session: URLSession, certificate: ClientCertificate.Choice?) async -> Tried {
+        var req = URLRequest(url: base.appendingPathComponent("api/version"))
+        if let token = try? await OAuthAuth.validToken(for: req.url, choice: certificate) {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(from: base.appendingPathComponent("api/version")) } catch {
+        do { (data, response) = try await session.data(for: req) } catch {
             if ServerTrust.isUntrusted(error, url: base), let cert = base.host.flatMap(ServerTrust.refusedCertificate) {
                 return Tried(answer: .untrusted(cert), url: base)
             }
@@ -135,16 +141,43 @@ enum ServerAddress {
             }
         }
         guard let http = response as? HTTPURLResponse else { return Tried(answer: .other, url: base) }
-        // http:// to Frigate's https port: the same address over https.
-        if base.scheme == "http", FrigateClient.isHTTPSPort(http, body: data),
+        // http:// to Frigate's https port, or a same-host redirect from http to https: try https://.
+        if base.scheme == "http",
+           FrigateClient.isHTTPSPort(http, body: data) || isSameHostHTTPSUpgrade(http, from: base),
            var c = URLComponents(url: base, resolvingAgainstBaseURL: false) {
             c.scheme = "https"
-            if let secure = c.url { return await answers(secure, session: session) }
+            if let secure = c.url { return await answers(secure, session: session, certificate: certificate) }
+        }
+        if http.statusCode == 200,
+           let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           text.first?.isNumber == true, text.count < 40 {
+            return Tried(answer: .frigate, url: base)
+        }
+        // 401, a 3xx redirect to a different host / Authentik outpost, or an HTML login page:
+        // check RFC 9728 Protected Resource Metadata to auto-discover SSO.
+        let maybeOAuth = http.statusCode == 401
+            || OAuthAuth.isAuthRedirect(http, originalURL: base)
+            || OAuthAuth.isHTMLResponse(http, body: data)
+        if maybeOAuth,
+           let oauth = await OAuthAuth.discover(for: base,
+                                                wwwAuthenticate: http.value(forHTTPHeaderField: "WWW-Authenticate"),
+                                                certificate: certificate) {
+            return Tried(answer: .frigate, url: base, oauth: oauth)
         }
         // A proxy asking for a client certificate or a sign-in: there is something; the login says what.
-        if http.statusCode == 401 || ClientCertificate.isRefusal(http, body: data) || FrigateClient.isLoginPage(http, requested: base.appendingPathComponent("api/version")) { return Tried(answer: .frigate, url: base) }
-        guard http.statusCode == 200, let text = String(data: data, encoding: .utf8) else { return Tried(answer: .other, url: base) }
-        return Tried(answer: text.trimmingCharacters(in: .whitespacesAndNewlines).first?.isNumber == true ? .frigate : .other, url: base)
+        // This probe does not follow redirects, so any other redirect may be a proxy's login page.
+        if http.statusCode == 401 || (300..<400).contains(http.statusCode) || ClientCertificate.isRefusal(http, body: data)
+            || FrigateClient.isLoginPage(http, requested: req.url) { return Tried(answer: .frigate, url: base) }
+        return Tried(answer: .other, url: base)
+    }
+
+    private static func isSameHostHTTPSUpgrade(_ http: HTTPURLResponse, from base: URL) -> Bool {
+        guard (300..<400).contains(http.statusCode),
+              let loc = http.value(forHTTPHeaderField: "Location"),
+              let dest = URL(string: loc, relativeTo: base)?.absoluteURL else { return false }
+        return dest.scheme?.lowercased() == "https"
+            && dest.host?.lowercased() == base.host?.lowercased()
+            && !OAuthAuth.isAuthRedirect(http, originalURL: base)
     }
 
     /// True when the address names the full URL, so there is nothing to guess.

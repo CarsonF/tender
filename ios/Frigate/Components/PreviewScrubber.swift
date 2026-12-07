@@ -176,9 +176,7 @@ final class PreviewScrubber {
         let generation = hides
         Task { @MainActor in
             defer { fetchingFrame = false; fetchNextFrame() }
-            let url = client.url("api/preview/\(name)/thumbnail.webp")
-            guard let (data, response) = try? await client.session.data(from: url),
-                  (response as? HTTPURLResponse)?.statusCode ?? 200 < 300,
+            guard let data = try? await client.data("api/preview/\(name)/thumbnail.webp"),
                   let img = UIImage(data: data) else { return }
             frameCache.setObject(img, forKey: name as NSString)
             guard generation == hides else { return }
