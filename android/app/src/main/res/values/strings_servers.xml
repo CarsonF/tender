@@ -134,4 +134,13 @@
     <string name="oidc_discovery_failed">Could not load OIDC configuration from this issuer.</string>
     <string name="oidc_sign_in_failed">SSO sign-in failed. Try again.</string>
     <string name="oidc_not_configured">SSO is not configured for this server.</string>
+    <string name="oidc_sign_in_other_device">Sign in on another device</string>
+    <string name="oidc_device_starting">Starting sign-in…</string>
+    <string name="oidc_device_scan_or_visit">Scan with your phone or visit:</string>
+    <string name="oidc_device_enter_code">Enter this code:</string>
+    <string name="oidc_device_waiting">Waiting for sign-in · %1$s</string>
+    <string name="oidc_device_expired">Sign-in code expired. Try again.</string>
+    <string name="oidc_device_denied">Sign-in was denied.</string>
+    <string name="oidc_device_new_code">New code</string>
+    <string name="oidc_no_browser">No browser available for sign-in.</string>
 </resources>

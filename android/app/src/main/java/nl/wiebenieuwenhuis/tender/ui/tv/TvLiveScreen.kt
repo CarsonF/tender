@@ -24,7 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.VideocamOff
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,11 +41,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import nl.wiebenieuwenhuis.tender.R
 import nl.wiebenieuwenhuis.tender.api.CameraConfig
+import nl.wiebenieuwenhuis.tender.api.OidcException
 import nl.wiebenieuwenhuis.tender.app.AppModel
 import nl.wiebenieuwenhuis.tender.app.ServerConnection
 import nl.wiebenieuwenhuis.tender.ui.CameraRoute
@@ -59,6 +65,7 @@ import nl.wiebenieuwenhuis.tender.ui.live.rememberRecentAlerts
 import nl.wiebenieuwenhuis.tender.ui.review.ReviewActions
 import nl.wiebenieuwenhuis.tender.ui.review.ReviewActionsHost
 import nl.wiebenieuwenhuis.tender.ui.review.ReviewEntry
+import nl.wiebenieuwenhuis.tender.ui.servers.OidcSignIn
 
 /** A camera group to pick at the top of Live. `key` null: all cameras. */
 class TvGroup(val key: String?, val title: String, val icon: String? = null, val nowActive: Boolean = false)
@@ -80,6 +87,11 @@ fun TvLiveScreen(
 ) {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    val reauthConns = AppModel.scopedConnections.filter { it.needsReauth }
+    var reauthBusyId by remember { mutableStateOf<String?>(null) }
+    var reauthError by remember { mutableStateOf<String?>(null) }
     // Nobody touches the remote while watching: keep the TV from dimming or starting its screensaver.
     KeepScreenOn(true)
     DisposableEffect(Unit) { onDispose { TvChrome.idle = false } }
@@ -95,11 +107,15 @@ fun TvLiveScreen(
     // Back from a camera: the focus returns to its tile.
     var focusedKey by rememberSaveable { mutableStateOf<String?>(null) }
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
+    val firstReauth = remember { FocusRequester() }
     fun key(p: Pair<ServerConnection, CameraConfig>) = "${p.first.id}|${p.second.name}"
-    LaunchedEffect(cams.isNotEmpty()) {
-        if (cams.isEmpty()) return@LaunchedEffect
-        val k = focusedKey?.takeIf { f -> cams.any { key(it) == f } } ?: key(cams.first())
-        requesters.getOrPut(k) { FocusRequester() }.focusSoon()
+    LaunchedEffect(cams.isNotEmpty(), reauthConns.isNotEmpty()) {
+        if (cams.isNotEmpty()) {
+            val k = focusedKey?.takeIf { f -> cams.any { key(it) == f } } ?: key(cams.first())
+            requesters.getOrPut(k) { FocusRequester() }.focusSoon()
+        } else if (reauthConns.isNotEmpty()) {
+            firstReauth.focusSoon()
+        }
     }
 
     val alerts = rememberRecentAlerts()
@@ -122,6 +138,42 @@ fun TvLiveScreen(
                             leading = g.icon?.let { name -> { tint -> LucideIcon(name, size = 15.dp, tint = tint) } }) { onSelect(g.key) }
                         Spacer(Modifier.width(8.dp))
                         TvPill(stringResource(R.string.camera_wall), icon = Icons.Filled.Fullscreen) { TvChrome.idle = true }
+                    }
+                }
+                if (!idle && reauthConns.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = TvSafeX, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        reauthConns.forEachIndexed { idx, conn ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                TvPill(
+                                    text = stringResource(R.string.oidc_sign_in_again),
+                                    modifier = if (idx == 0) Modifier.focusRequester(firstReauth) else Modifier,
+                                    icon = Icons.Filled.Warning,
+                                    busy = reauthBusyId == conn.id,
+                                ) {
+                                    if (reauthBusyId != null) return@TvPill
+                                    scope.launch {
+                                        reauthBusyId = conn.id
+                                        reauthError = null
+                                        conn.signInAgain(activity ?: ctx).onFailure { e ->
+                                            if (e !is OidcException.Cancelled) reauthError = OidcSignIn.errorMessage(e)
+                                        }
+                                        reauthBusyId = null
+                                    }
+                                }
+                                Text(
+                                    text = reauthError ?: stringResource(R.string.oidc_sign_in_expired_for, conn.server.name),
+                                    fontSize = 13.sp,
+                                    color = TvColors.secondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
                 // The wall leaves a strip of the alerts below in sight, so it is clear there is more.

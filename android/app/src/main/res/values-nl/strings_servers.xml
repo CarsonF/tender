@@ -134,4 +134,13 @@
     <string name="oidc_discovery_failed">Kon de OIDC-configuratie van deze issuer niet laden.</string>
     <string name="oidc_sign_in_failed">Inloggen met SSO is mislukt. Probeer het opnieuw.</string>
     <string name="oidc_not_configured">SSO is niet ingesteld voor deze server.</string>
+    <string name="oidc_sign_in_other_device">Inloggen op een ander apparaat</string>
+    <string name="oidc_device_starting">Inloggen starten…</string>
+    <string name="oidc_device_scan_or_visit">Scan met je telefoon of ga naar:</string>
+    <string name="oidc_device_enter_code">Vul deze code in:</string>
+    <string name="oidc_device_waiting">Wachten op inloggen · %1$s</string>
+    <string name="oidc_device_expired">Inlogcode is verlopen. Probeer het opnieuw.</string>
+    <string name="oidc_device_denied">Inloggen is geweigerd.</string>
+    <string name="oidc_device_new_code">Nieuwe code</string>
+    <string name="oidc_no_browser">Geen browser beschikbaar om in te loggen.</string>
 </resources>

@@ -134,4 +134,13 @@
     <string name="oidc_discovery_failed">Die OIDC-Konfiguration konnte von diesem Issuer nicht geladen werden.</string>
     <string name="oidc_sign_in_failed">Anmeldung mit SSO fehlgeschlagen. Versuche es erneut.</string>
     <string name="oidc_not_configured">SSO ist für diesen Server nicht eingerichtet.</string>
+    <string name="oidc_sign_in_other_device">Auf anderem Gerät anmelden</string>
+    <string name="oidc_device_starting">Anmeldung wird gestartet…</string>
+    <string name="oidc_device_scan_or_visit">Scanne mit deinem Handy oder öffne:</string>
+    <string name="oidc_device_enter_code">Gib diesen Code ein:</string>
+    <string name="oidc_device_waiting">Warte auf Anmeldung · %1$s</string>
+    <string name="oidc_device_expired">Anmeldecode abgelaufen. Versuche es erneut.</string>
+    <string name="oidc_device_denied">Anmeldung wurde abgelehnt.</string>
+    <string name="oidc_device_new_code">Neuer Code</string>
+    <string name="oidc_no_browser">Kein Browser für die Anmeldung verfügbar.</string>
 </resources>

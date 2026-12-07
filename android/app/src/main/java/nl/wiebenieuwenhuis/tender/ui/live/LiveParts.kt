@@ -310,7 +310,7 @@ fun ReauthBanner(conn: ServerConnection) {
                 scope.launch {
                     busy = true; error = null
                     conn.signInAgain(activity ?: ctx).onFailure { e ->
-                        if (e !is OidcException.Cancelled) error = e.message ?: L(R.string.oidc_sign_in_failed)
+                        if (e !is OidcException.Cancelled) error = nl.wiebenieuwenhuis.tender.ui.servers.OidcSignIn.errorMessage(e)
                     }
                     busy = false
                 }

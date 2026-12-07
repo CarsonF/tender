@@ -25,6 +25,7 @@ data class OidcSession(
     val authorizationEndpoint: String = "",
     val tokenEndpoint: String,
     val endSessionEndpoint: String? = null,
+    val deviceAuthorizationEndpoint: String? = null,
     val clientId: String = OidcDiscovery.DEFAULT_CLIENT_ID,
     val scopes: List<String> = OidcDiscovery.DEFAULT_SCOPES,
     val accessToken: String,
@@ -44,6 +45,7 @@ data class OidcSession(
         authorizationEndpoint = authorizationEndpoint,
         tokenEndpoint = tokenEndpoint,
         endSessionEndpoint = endSessionEndpoint,
+        deviceAuthorizationEndpoint = deviceAuthorizationEndpoint,
         clientId = clientId,
         scopes = scopes,
     )
@@ -55,6 +57,7 @@ data class OidcSession(
                 authorizationEndpoint = config.authorizationEndpoint,
                 tokenEndpoint = config.tokenEndpoint,
                 endSessionEndpoint = config.endSessionEndpoint,
+                deviceAuthorizationEndpoint = config.deviceAuthorizationEndpoint,
                 clientId = config.clientId.trim().ifEmpty { OidcDiscovery.DEFAULT_CLIENT_ID },
                 scopes = OidcDiscovery.normalizeScopes(config.scopes),
                 accessToken = tokens.accessToken,

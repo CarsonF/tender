@@ -103,6 +103,7 @@ import nl.wiebenieuwenhuis.tender.ui.review.ReviewScreen
 import nl.wiebenieuwenhuis.tender.ui.review.reviewDestinations
 import nl.wiebenieuwenhuis.tender.ui.servers.ConnectScreen
 import nl.wiebenieuwenhuis.tender.ui.servers.LiveSettingsScreen
+import nl.wiebenieuwenhuis.tender.ui.servers.OidcDeviceSignInDialogHost
 import nl.wiebenieuwenhuis.tender.ui.servers.PushSettingsScreen
 import nl.wiebenieuwenhuis.tender.ui.servers.ServersScreen
 import nl.wiebenieuwenhuis.tender.ui.settings.ServerSettingsScreen
@@ -172,6 +173,7 @@ fun AppRoot(activity: MainActivity) {
             NavHost(nav, startDestination = ConnectRoute(), modifier = Modifier.fillMaxSize().tvKeys().tvFocusRing()) {
                 composable<ConnectRoute> { ConnectScreen(it.toRoute(), onboarding = true) }
             }
+            OidcDeviceSignInDialogHost()
         }
         return
     }
@@ -257,6 +259,7 @@ fun AppRoot(activity: MainActivity) {
         }
         if (Tv.isTv) {
             TvLayout(nav, section, entry?.destination, host)
+            OidcDeviceSignInDialogHost()
             return@CompositionLocalProvider
         }
         Row(Modifier.fillMaxSize().tvKeys().tvFocusRing()) {
@@ -279,6 +282,7 @@ fun AppRoot(activity: MainActivity) {
             host()
         }
         }
+        OidcDeviceSignInDialogHost()
     }
 }
 

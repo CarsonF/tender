@@ -76,7 +76,6 @@ import nl.wiebenieuwenhuis.tender.api.FrigateJson
 import nl.wiebenieuwenhuis.tender.api.Http
 import nl.wiebenieuwenhuis.tender.api.L
 import nl.wiebenieuwenhuis.tender.api.OidcAuth
-import nl.wiebenieuwenhuis.tender.api.OidcBrowser
 import nl.wiebenieuwenhuis.tender.api.OidcConfig
 import nl.wiebenieuwenhuis.tender.api.OidcDiscovery
 import nl.wiebenieuwenhuis.tender.api.OidcException
@@ -196,7 +195,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
     fun parseScopes(raw: String): List<String> =
         OidcDiscovery.normalizeScopes(raw.split(Regex("[\\s,]+")).filter { it.isNotBlank() })
 
-    fun signInWithSso(explicitConfig: OidcConfig? = null) = scope.launch {
+    fun signInWithSso(explicitConfig: OidcConfig? = null, preferDeviceFlow: Boolean = false) = scope.launch {
         error = null
         signingIn = true
         val tokenHttp = OidcAuth.tokenClient()
@@ -215,17 +214,22 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                 else -> { error = L(R.string.oidc_discovery_failed); return@launch }
             }
             discoveredOidc = config
-            val session = OidcBrowser.signIn(activity ?: context, config, tokenHttp)
+            val session = OidcSignIn.signIn(
+                context = activity ?: context,
+                config = config,
+                http = tokenHttp,
+                preferDeviceFlow = preferDeviceFlow,
+            )
             oidcSession = session
             manualIssuer = session.issuer
             manualClientId = session.clientId
             manualScopes = session.scopes.joinToString(" ")
         } catch (_: OidcException.Cancelled) {
-            // User dismissed the browser; leave the screen calm without an error.
+            // User dismissed the browser or QR dialog; leave the screen calm without an error.
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: L(R.string.oidc_sign_in_failed)
+            error = OidcSignIn.errorMessage(e)
         } finally {
             signingIn = false
         }
@@ -318,13 +322,13 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                 ) ?: run { error = L(R.string.oidc_discovery_failed); return@launch }
                 discoveredOidc = cfg
                 val session = try {
-                    OidcBrowser.signIn(activity ?: context, cfg, OidcAuth.tokenClient(testHttp))
+                    OidcSignIn.signIn(activity ?: context, cfg, OidcAuth.tokenClient(testHttp))
                 } catch (_: OidcException.Cancelled) {
                     return@launch
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    error = e.message ?: L(R.string.oidc_sign_in_failed)
+                    error = OidcSignIn.errorMessage(e)
                     return@launch
                 }
                 oidcSession = session
@@ -367,13 +371,13 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                     manualClientId = discovered.clientId
                     manualScopes = discovered.scopes.joinToString(" ")
                     val session = try {
-                        OidcBrowser.signIn(activity ?: context, discovered, OidcAuth.tokenClient(testHttp))
+                        OidcSignIn.signIn(activity ?: context, discovered, OidcAuth.tokenClient(testHttp))
                     } catch (_: OidcException.Cancelled) {
                         return@launch
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        error = e.message ?: L(R.string.oidc_sign_in_failed)
+                        error = OidcSignIn.errorMessage(e)
                         return@launch
                     }
                     oidcSession = session
@@ -470,6 +474,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
             busy = signingIn,
             enabled = !testing,
             onSignIn = { signInWithSso() },
+            onSignInOnAnotherDevice = { signInWithSso(preferDeviceFlow = true) },
             onSignOut = { confirmSignOut = true },
         )
     }
@@ -722,12 +727,15 @@ private fun OidcCard(
     busy: Boolean,
     enabled: Boolean,
     onSignIn: () -> Unit,
+    onSignInOnAnotherDevice: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val activeIssuer = session?.issuer ?: discovered?.issuer
     val issuerHost = activeIssuer?.toHttpUrlOrNull()?.host ?: activeIssuer
     val signedIn = session != null && !session.needsReauth && session.accessToken.isNotEmpty()
     val expired = session != null && session.needsReauth
+    val hasDeviceFlow = !discovered?.deviceAuthorizationEndpoint.isNullOrBlank() ||
+        !session?.deviceAuthorizationEndpoint.isNullOrBlank()
 
     SectionCard {
         Column(Modifier.fillMaxWidth()) {
@@ -771,6 +779,14 @@ private fun OidcCard(
                             TextButton(onClick = onSignOut, enabled = enabled && !busy) {
                                 Text(stringResource(R.string.oidc_sign_out), color = MaterialTheme.colorScheme.error, maxLines = 1)
                             }
+                        }
+                    }
+                    if (!nl.wiebenieuwenhuis.tender.ui.components.Tv.isTv && hasDeviceFlow && !signedIn) {
+                        TextButton(
+                            onClick = onSignInOnAnotherDevice,
+                            enabled = enabled && !busy,
+                        ) {
+                            Text(stringResource(R.string.oidc_sign_in_other_device), maxLines = 1)
                         }
                     }
                 }

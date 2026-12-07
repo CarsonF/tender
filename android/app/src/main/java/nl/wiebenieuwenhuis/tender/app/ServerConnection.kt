@@ -30,8 +30,8 @@ import nl.wiebenieuwenhuis.tender.api.FrigateStats
 import nl.wiebenieuwenhuis.tender.api.Http
 import nl.wiebenieuwenhuis.tender.api.L
 import nl.wiebenieuwenhuis.tender.api.OidcAuth
-import nl.wiebenieuwenhuis.tender.api.OidcBrowser
 import nl.wiebenieuwenhuis.tender.api.OidcDiscovery
+import nl.wiebenieuwenhuis.tender.ui.servers.OidcSignIn
 import nl.wiebenieuwenhuis.tender.api.ReviewItem
 import nl.wiebenieuwenhuis.tender.api.describesReviewsOnRequest
 import nl.wiebenieuwenhuis.tender.api.notices
@@ -161,19 +161,12 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
         }
     }
 
-    /** Re-authenticates an OIDC server via system browser and reconnects on success. */
+    /** Re-authenticates an OIDC server (Device Code on TV/browserless, else system browser) and reconnects. */
     suspend fun signInAgain(context: android.content.Context): Result<Unit> {
         val session = OidcAuth.session(server.id)
             ?: return Result.failure(IllegalStateException(L(R.string.oidc_not_configured)))
         return runCatching {
-            val baseConfig = session.toConfig()
-            val config = if (baseConfig.authorizationEndpoint.isNotBlank() && baseConfig.tokenEndpoint.isNotBlank()) {
-                baseConfig
-            } else {
-                OidcDiscovery.discoverFromIssuer(baseConfig.issuer, baseConfig.clientId, baseConfig.scopes, OidcAuth.tokenClient())
-                    ?: throw IllegalStateException(L(R.string.oidc_discovery_failed))
-            }
-            val updated = OidcBrowser.signIn(context, config)
+            val updated = OidcSignIn.signIn(context, session.toConfig())
             OidcAuth.save(server.id, updated)
             OidcAuth.update(AppModel.servers)
             needsReauth = false

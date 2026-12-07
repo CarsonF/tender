@@ -167,6 +167,19 @@ object OidcBrowser {
         return OidcSession.from(resolved, tokens)
     }
 
+    /**
+     * True when the device has a Chrome Custom Tabs provider or a browsable HTTP(S) activity
+     * capable of handling interactive browser sign-in.
+     */
+    fun canLaunchBrowser(context: Context): Boolean {
+        val customTabsPackage = runCatching { CustomTabsClient.getPackageName(context, null) }.getOrNull()
+        if (customTabsPackage != null) return true
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        return runCatching { context.packageManager.resolveActivity(probe, 0) != null }.getOrDefault(false)
+    }
+
     private fun launchBrowser(context: Context, uri: Uri) {
         val customTabsPackage = runCatching { CustomTabsClient.getPackageName(context, null) }.getOrNull()
         if (customTabsPackage != null) {

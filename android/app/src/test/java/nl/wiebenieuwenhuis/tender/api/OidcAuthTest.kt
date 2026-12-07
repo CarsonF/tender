@@ -1,6 +1,11 @@
 package nl.wiebenieuwenhuis.tender.api
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -568,6 +573,292 @@ class OidcAuthTest {
             assertTrue(body.contains("code=auth-code-xyz"))
             assertTrue(body.contains("code_verifier=verifier-abc"))
             assertTrue(body.contains("redirect_uri=frigate%3A%2F%2Foauth%2Fcallback"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    // MARK: RFC 8628 Device Authorization Grant
+
+    @Test fun parsesDeviceAuthorizationEndpointFromDiscoveryAndPersistsInSession() {
+        val json = """
+            {
+              "issuer": "https://auth.full.family/application/o/frigate/",
+              "authorization_endpoint": "https://auth.full.family/application/o/authorize/",
+              "token_endpoint": "https://auth.full.family/application/o/token/",
+              "end_session_endpoint": "https://auth.full.family/application/o/end-session/",
+              "device_authorization_endpoint": "https://auth.full.family/application/o/device/"
+            }
+        """.trimIndent()
+        val doc = OidcDiscovery.parseOpenIdConfiguration(json, fallbackIssuer = "https://fallback")
+        assertNotNull(doc)
+        assertEquals("https://auth.full.family/application/o/device/", doc!!.deviceAuthorizationEndpoint)
+
+        val config = OidcConfig(
+            issuer = doc.issuer,
+            authorizationEndpoint = doc.authorizationEndpoint,
+            tokenEndpoint = doc.tokenEndpoint,
+            endSessionEndpoint = doc.endSessionEndpoint,
+            deviceAuthorizationEndpoint = doc.deviceAuthorizationEndpoint,
+            clientId = "tender",
+            scopes = listOf("openid", "profile", "offline_access"),
+        )
+        val session = OidcSession.from(config, OidcTokenResponse("at-1", "rt-1", 3600L), nowSeconds = 1_000L)
+        assertEquals("https://auth.full.family/application/o/device/", session.deviceAuthorizationEndpoint)
+        assertEquals("https://auth.full.family/application/o/device/", session.toConfig().deviceAuthorizationEndpoint)
+
+        // Round-trip through JSON serialization (backwards-compatible optional field)
+        val encoded = FrigateJson.encodeToString(OidcSession.serializer(), session)
+        val decoded = FrigateJson.decodeFromString(OidcSession.serializer(), encoded)
+        assertEquals(session.deviceAuthorizationEndpoint, decoded.deviceAuthorizationEndpoint)
+
+        // Invalid or missing device_authorization_endpoint becomes null without failing discovery
+        val noDevice = OidcDiscovery.parseOpenIdConfiguration(
+            """
+                {
+                  "issuer": "https://auth.example.com",
+                  "authorization_endpoint": "https://auth.example.com/auth",
+                  "token_endpoint": "https://auth.example.com/token",
+                  "device_authorization_endpoint": "not-a-valid-url"
+                }
+            """.trimIndent(),
+            fallbackIssuer = "https://auth.example.com",
+        )
+        assertNotNull(noDevice)
+        assertNull(noDevice!!.deviceAuthorizationEndpoint)
+    }
+
+    @Test fun startsDeviceAuthorizationAndParsesResponseAndDefaults() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val base = "http://127.0.0.1:${server.address.port}"
+        val receivedBody = AtomicReference("")
+        val receivedContentType = AtomicReference("")
+        var minimal = false
+
+        server.createContext("/device") { ex ->
+            receivedContentType.set(ex.requestHeaders.getFirst("Content-Type") ?: "")
+            receivedBody.set(ex.requestBody.bufferedReader().use { it.readText() })
+            val payload = if (minimal) {
+                """
+                    {
+                      "device_code": "dev-min",
+                      "user_code": "WXYZ-9876",
+                      "verification_uri": "https://auth.full.family/device"
+                    }
+                """.trimIndent()
+            } else {
+                """
+                    {
+                      "device_code": "dev-full-123",
+                      "user_code": "ABCD-1234",
+                      "verification_uri": "https://auth.full.family/device",
+                      "verification_uri_complete": "https://auth.full.family/device?user_code=ABCD-1234",
+                      "expires_in": 600,
+                      "interval": 7
+                    }
+                """.trimIndent()
+            }
+            val bytes = payload.toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val cfg = OidcConfig(
+                issuer = base,
+                authorizationEndpoint = "$base/authorize",
+                tokenEndpoint = "$base/token",
+                deviceAuthorizationEndpoint = "$base/device",
+                clientId = "tender-tv",
+                scopes = listOf("profile", "email", "offline_access"),
+            )
+            val http = OkHttpClient()
+
+            val full = OidcDeviceFlow.startDeviceAuthorization(cfg, http)
+            assertEquals("dev-full-123", full.deviceCode)
+            assertEquals("ABCD-1234", full.userCode)
+            assertEquals("https://auth.full.family/device", full.verificationUri)
+            assertEquals("https://auth.full.family/device?user_code=ABCD-1234", full.verificationUriComplete)
+            assertEquals("https://auth.full.family/device?user_code=ABCD-1234", full.qrUri)
+            assertEquals(600L, full.expiresIn)
+            assertEquals(7L, full.interval)
+            assertTrue(receivedContentType.get().startsWith("application/x-www-form-urlencoded"))
+            val body = receivedBody.get()
+            assertTrue(body.contains("client_id=tender-tv"))
+            assertTrue(body.contains("scope=openid+profile+email+offline_access") || body.contains("scope=openid%20profile%20email%20offline_access"))
+
+            minimal = true
+            val min = OidcDeviceFlow.startDeviceAuthorization(cfg, http)
+            assertEquals("dev-min", min.deviceCode)
+            assertEquals("WXYZ-9876", min.userCode)
+            assertNull(min.verificationUriComplete)
+            assertEquals("https://auth.full.family/device", min.qrUri)
+            assertEquals(300L, min.expiresIn)
+            assertEquals(5L, min.interval)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun pollsDeviceTokenHandlingPendingSlowDownAndSuccess() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val base = "http://127.0.0.1:${server.address.port}"
+        val attempt = AtomicInteger(0)
+        val lastBody = AtomicReference("")
+
+        server.createContext("/token") { ex ->
+            lastBody.set(ex.requestBody.bufferedReader().use { it.readText() })
+            val n = attempt.incrementAndGet()
+            val (status, json) = when (n) {
+                1 -> 400 to """{"error":"authorization_pending"}"""
+                2 -> 400 to """{"error":"slow_down"}"""
+                3 -> 400 to """{"error":"authorization_pending"}"""
+                else -> 200 to """{"access_token":"tv-at","refresh_token":"tv-rt","expires_in":1800}"""
+            }
+            val bytes = json.toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(status, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val cfg = OidcConfig(
+                issuer = base,
+                authorizationEndpoint = "$base/authorize",
+                tokenEndpoint = "$base/token",
+                deviceAuthorizationEndpoint = "$base/device",
+                clientId = "tender",
+            )
+            val deviceAuth = DeviceAuthorizationResponse(
+                deviceCode = "dev-code-42",
+                userCode = "ABCD-1234",
+                verificationUri = "$base/verify",
+                expiresIn = 300L,
+                interval = 5L,
+            )
+            val waits = mutableListOf<Long>()
+            val now = AtomicLong(1_000_000L)
+
+            val tokens = OidcDeviceFlow.pollDeviceToken(
+                config = cfg,
+                deviceAuth = deviceAuth,
+                client = OkHttpClient(),
+                delayMs = { ms ->
+                    waits += ms
+                    now.addAndGet(ms)
+                },
+                nowMs = { now.get() },
+            )
+
+            assertEquals("tv-at", tokens.accessToken)
+            assertEquals("tv-rt", tokens.refreshToken)
+            assertEquals(1800L, tokens.expiresIn)
+            // Poll 1: 5s -> pending, Poll 2: 5s -> slow_down (+5s), Poll 3: 10s -> pending, Poll 4: 10s -> 200 OK
+            assertEquals(listOf(5_000L, 5_000L, 10_000L, 10_000L), waits)
+            assertEquals(4, attempt.get())
+
+            val body = lastBody.get()
+            assertTrue(body.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"))
+            assertTrue(body.contains("client_id=tender"))
+            assertTrue(body.contains("device_code=dev-code-42"))
+
+            // Produces the exact same OidcSession schema used by PKCE.
+            val session = OidcSession.from(cfg, tokens, nowSeconds = 2_000L)
+            assertEquals("tv-at", session.accessToken)
+            assertEquals("tv-rt", session.refreshToken)
+            assertEquals(3_800L, session.expiresAt)
+            assertEquals("$base/device", session.deviceAuthorizationEndpoint)
+            assertFalse(session.needsReauth)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun pollDeviceTokenHandlesExpiredDeniedAndCancellation() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val base = "http://127.0.0.1:${server.address.port}"
+        val mode = AtomicReference("expired_token")
+
+        server.createContext("/token") { ex ->
+            val err = mode.get()
+            val bytes = """{"error":"$err","error_description":"Test $err"}""".toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(400, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val cfg = OidcConfig(
+                issuer = base,
+                authorizationEndpoint = "$base/authorize",
+                tokenEndpoint = "$base/token",
+                deviceAuthorizationEndpoint = "$base/device",
+                clientId = "tender",
+            )
+            val deviceAuth = DeviceAuthorizationResponse(
+                deviceCode = "dev-err",
+                userCode = "EFGH-5678",
+                verificationUri = "$base/verify",
+                expiresIn = 300L,
+                interval = 5L,
+            )
+            val http = OkHttpClient()
+
+            // Server reports expired_token
+            mode.set("expired_token")
+            assertThrows(OidcException.DeviceCodeExpired::class.java) {
+                runBlocking {
+                    OidcDeviceFlow.pollDeviceToken(cfg, deviceAuth, http, delayMs = {})
+                }
+            }
+
+            // Server reports access_denied
+            mode.set("access_denied")
+            assertThrows(OidcException.AccessDenied::class.java) {
+                runBlocking {
+                    OidcDeviceFlow.pollDeviceToken(cfg, deviceAuth, http, delayMs = {})
+                }
+            }
+
+            // Local expiry before approval throws DeviceCodeExpired
+            mode.set("authorization_pending")
+            val clock = AtomicLong(0L)
+            val shortAuth = deviceAuth.copy(expiresIn = 10L, interval = 5L)
+            assertThrows(OidcException.DeviceCodeExpired::class.java) {
+                runBlocking {
+                    OidcDeviceFlow.pollDeviceToken(
+                        config = cfg,
+                        deviceAuth = shortAuth,
+                        client = http,
+                        delayMs = { ms -> clock.addAndGet(ms) },
+                        nowMs = { clock.get() },
+                    )
+                }
+            }
+
+            // Coroutine cancellation stops polling immediately
+            val startedWaiting = CompletableDeferred<Unit>()
+            var sawCancellation = false
+            val job = launch {
+                try {
+                    OidcDeviceFlow.pollDeviceToken(
+                        config = cfg,
+                        deviceAuth = deviceAuth,
+                        client = http,
+                        delayMs = {
+                            startedWaiting.complete(Unit)
+                            delay(60_000L)
+                        },
+                    )
+                } catch (e: CancellationException) {
+                    sawCancellation = true
+                    throw e
+                }
+            }
+            startedWaiting.await()
+            job.cancelAndJoin()
+            assertTrue(sawCancellation)
         } finally {
             server.stop(0)
         }

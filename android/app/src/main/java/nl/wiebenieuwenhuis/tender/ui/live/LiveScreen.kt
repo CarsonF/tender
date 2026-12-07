@@ -448,7 +448,7 @@ private fun OfflineCard(conn: ServerConnection, message: String) {
                         busy = true; signInError = null
                         conn.signInAgain(activity ?: ctx).onFailure { e ->
                             if (e !is nl.wiebenieuwenhuis.tender.api.OidcException.Cancelled) {
-                                signInError = e.message ?: nl.wiebenieuwenhuis.tender.api.L(R.string.oidc_sign_in_failed)
+                                signInError = nl.wiebenieuwenhuis.tender.ui.servers.OidcSignIn.errorMessage(e)
                             }
                         }
                         busy = false

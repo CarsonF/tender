@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
@@ -32,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,14 +42,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import nl.wiebenieuwenhuis.tender.BuildConfig
 import nl.wiebenieuwenhuis.tender.R
+import nl.wiebenieuwenhuis.tender.api.OidcException
 import nl.wiebenieuwenhuis.tender.app.AppModel
 import nl.wiebenieuwenhuis.tender.app.ConnectionStatus
 import nl.wiebenieuwenhuis.tender.app.Scope
@@ -59,6 +64,7 @@ import nl.wiebenieuwenhuis.tender.ui.LocalNav
 import nl.wiebenieuwenhuis.tender.ui.PushSettingsRoute
 import nl.wiebenieuwenhuis.tender.ui.ServerSettingsRoute
 import nl.wiebenieuwenhuis.tender.ui.selectTab
+import nl.wiebenieuwenhuis.tender.ui.servers.OidcSignIn
 
 /**
  * Settings on a TV, in two columns as TV settings are: the sections on the left, and what the
@@ -169,8 +175,26 @@ private fun ColumnScope.AllServers() {
 @Composable
 private fun ColumnScope.ServerPane(conn: ServerConnection) {
     val nav = LocalNav.current
-    PaneTitle(conn.server.name, conn.metaLine)
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    var signingIn by remember(conn.id) { mutableStateOf(false) }
+    var signInError by remember(conn.id) { mutableStateOf<String?>(null) }
+    PaneTitle(conn.server.name, signInError ?: conn.metaLine)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (conn.needsReauth) {
+            TvPill(stringResource(R.string.oidc_sign_in_again), icon = Icons.Filled.Warning, busy = signingIn) {
+                if (signingIn) return@TvPill
+                scope.launch {
+                    signingIn = true
+                    signInError = null
+                    conn.signInAgain(activity ?: ctx).onFailure { e ->
+                        if (e !is OidcException.Cancelled) signInError = OidcSignIn.errorMessage(e)
+                    }
+                    signingIn = false
+                }
+            }
+        }
         TvPill(stringResource(R.string.show), icon = Icons.Filled.Check, selected = AppModel.scopeSelection == Scope.Server(conn.id)) {
             AppModel.selectScope(Scope.Server(conn.id)); selectTab(nav, LiveTab)
         }

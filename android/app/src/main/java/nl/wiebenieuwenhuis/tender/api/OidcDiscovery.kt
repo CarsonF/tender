@@ -27,15 +27,17 @@ data class OidcDiscoveryDocument(
     val authorizationEndpoint: String,
     val tokenEndpoint: String,
     val endSessionEndpoint: String? = null,
+    val deviceAuthorizationEndpoint: String? = null,
 )
 
-/** Resolved OIDC configuration ready for Authorization Code + PKCE sign-in. */
+/** Resolved OIDC configuration ready for Authorization Code + PKCE or Device Authorization sign-in. */
 @Serializable
 data class OidcConfig(
     val issuer: String,
     val authorizationEndpoint: String,
     val tokenEndpoint: String,
     val endSessionEndpoint: String? = null,
+    val deviceAuthorizationEndpoint: String? = null,
     val clientId: String = OidcDiscovery.DEFAULT_CLIENT_ID,
     val scopes: List<String> = OidcDiscovery.DEFAULT_SCOPES,
 )
@@ -74,6 +76,9 @@ sealed class OidcException(message: String) : IOException(message) {
         OidcException(description?.takeIf { it.isNotBlank() } ?: error?.takeIf { it.isNotBlank() } ?: "Token request failed ($code).")
     class DiscoveryFailed(detail: String) : OidcException(detail)
     class NoBrowser : OidcException("No browser available for sign-in.")
+    class DeviceCodeExpired : OidcException("Sign-in code expired. Try again.")
+    class AccessDenied(description: String? = null) :
+        OidcException(description?.takeIf { it.isNotBlank() } ?: "Sign-in was denied.")
 }
 
 /**
@@ -277,12 +282,15 @@ object OidcDiscovery {
             ?: return null
         val endSessionEndpoint = root["end_session_endpoint"].str()?.trim()
             ?.takeIf { it.toHttpUrlOrNull()?.let { u -> u.scheme == "http" || u.scheme == "https" } == true }
+        val deviceAuthorizationEndpoint = root["device_authorization_endpoint"].str()?.trim()
+            ?.takeIf { it.toHttpUrlOrNull()?.let { u -> u.scheme == "http" || u.scheme == "https" } == true }
         val issuer = root["issuer"].str()?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackIssuer
         return OidcDiscoveryDocument(
             issuer = issuer,
             authorizationEndpoint = authEndpoint,
             tokenEndpoint = tokenEndpoint,
             endSessionEndpoint = endSessionEndpoint,
+            deviceAuthorizationEndpoint = deviceAuthorizationEndpoint,
         )
     }
 
@@ -386,6 +394,7 @@ object OidcDiscovery {
             authorizationEndpoint = doc.authorizationEndpoint,
             tokenEndpoint = doc.tokenEndpoint,
             endSessionEndpoint = doc.endSessionEndpoint,
+            deviceAuthorizationEndpoint = doc.deviceAuthorizationEndpoint,
             clientId = clientId.trim().ifEmpty { DEFAULT_CLIENT_ID },
             scopes = normalizeScopes(scopes),
         )
@@ -407,6 +416,7 @@ object OidcDiscovery {
             authorizationEndpoint = doc.authorizationEndpoint,
             tokenEndpoint = doc.tokenEndpoint,
             endSessionEndpoint = doc.endSessionEndpoint,
+            deviceAuthorizationEndpoint = doc.deviceAuthorizationEndpoint,
             clientId = resource.clientId,
             scopes = resource.scopes,
         )
