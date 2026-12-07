@@ -785,16 +785,17 @@ private fun OidcCard(
                             Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         ProgressButton(
                             text = stringResource(if (signedIn || expired) R.string.oidc_sign_in_again else R.string.oidc_sign_in_sso),
                             busy = busy,
                             onClick = onSignIn,
+                            modifier = Modifier.weight(1f),
                             enabled = enabled,
                             filled = !signedIn,
                         )
                         if (session != null) {
-                            TextButton(onClick = onSignOut, enabled = enabled && !busy) {
+                            TextButton(onClick = onSignOut, enabled = enabled && !busy, modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.oidc_sign_out), color = MaterialTheme.colorScheme.error, maxLines = 1)
                             }
                         }
