@@ -111,4 +111,27 @@
     <string name="error_proxy_basic">The proxy in front of Frigate asks for a username and password. Edit the server and enter them.</string>
     <string name="error_proxy_basic_enter">The proxy in front of Frigate asks for a username and password. Enter them and try again.</string>
     <string name="error_proxy_login">The proxy in front of Frigate shows its login page. Edit the server to sign in there.</string>
+    <string name="oidc_sso">Single sign-on (SSO)</string>
+    <string name="oidc_sso_subtitle">Discovered automatically, or configure manually</string>
+    <string name="oidc_manual_override">Manual OIDC settings</string>
+    <string name="oidc_manual_override_subtitle">Override issuer, client ID or scopes</string>
+    <string name="oidc_issuer_url">Issuer URL</string>
+    <string name="oidc_client_id">Client ID</string>
+    <string name="oidc_scopes">Scopes</string>
+    <string name="oidc_sign_in_sso">Sign in with SSO</string>
+    <string name="oidc_sign_in_again">Sign in again</string>
+    <string name="oidc_sign_out">Sign out</string>
+    <string name="oidc_sign_out_title">Sign out of SSO?</string>
+    <string name="oidc_sign_out_message">Your SSO tokens will be removed from this device when you save.</string>
+    <string name="oidc_signed_in">Signed in</string>
+    <string name="oidc_signed_in_host">Signed in · %1$s</string>
+    <string name="oidc_detected_host">Detected · %1$s</string>
+    <string name="oidc_expired_host">Sign-in expired · %1$s</string>
+    <string name="oidc_sign_in_expired">Sign-in expired</string>
+    <string name="oidc_sign_in_expired_for">Sign-in expired for %1$s</string>
+    <string name="oidc_sign_in_again_info">Sign in again to reconnect.</string>
+    <string name="oidc_session_expired">Your SSO session expired. Sign in again to reconnect.</string>
+    <string name="oidc_discovery_failed">Could not load OIDC configuration from this issuer.</string>
+    <string name="oidc_sign_in_failed">SSO sign-in failed. Try again.</string>
+    <string name="oidc_not_configured">SSO is not configured for this server.</string>
 </resources>

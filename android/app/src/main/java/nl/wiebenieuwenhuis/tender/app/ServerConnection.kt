@@ -29,6 +29,9 @@ import nl.wiebenieuwenhuis.tender.api.FrigateProfile
 import nl.wiebenieuwenhuis.tender.api.FrigateStats
 import nl.wiebenieuwenhuis.tender.api.Http
 import nl.wiebenieuwenhuis.tender.api.L
+import nl.wiebenieuwenhuis.tender.api.OidcAuth
+import nl.wiebenieuwenhuis.tender.api.OidcBrowser
+import nl.wiebenieuwenhuis.tender.api.OidcDiscovery
 import nl.wiebenieuwenhuis.tender.api.ReviewItem
 import nl.wiebenieuwenhuis.tender.api.describesReviewsOnRequest
 import nl.wiebenieuwenhuis.tender.api.notices
@@ -98,6 +101,9 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
     /** Offline while an address of the server is on the local network and Android 17 blocks it. */
     var localNetworkBlocked by mutableStateOf(false)
         private set
+    /** True when the server's OIDC session expired or could not be refreshed and needs re-sign-in. */
+    var needsReauth by mutableStateOf(OidcAuth.needsReauth(server.id))
+        private set
     var version by mutableStateOf<String?>(null)
     var config by mutableStateOf<FrigateConfig?>(null)
         private set
@@ -138,12 +144,41 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
     private var lowered: Triple<Int, Int, Long>? = null
 
     val isOnline: Boolean get() = status == ConnectionStatus.Online
+    val isOidc: Boolean get() = OidcAuth.hasSession(server.id)
     val isAdmin: Boolean get() = role == null || role == "admin"
     val cameras: List<CameraConfig> get() {
         val all = config?.orderedCameras ?: return emptyList()
         val allowed = allowedCameras
         // admin and viewer see every camera; any other role is limited to its own list.
         return if (allowed == null || role == null || role == "admin" || role == "viewer") all else all.filter { it.name in allowed }
+    }
+
+    internal fun updateNeedsReauth(value: Boolean) {
+        needsReauth = value
+        if (value) {
+            stopActivityFeed()
+            status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
+        }
+    }
+
+    /** Re-authenticates an OIDC server via system browser and reconnects on success. */
+    suspend fun signInAgain(context: android.content.Context): Result<Unit> {
+        val session = OidcAuth.session(server.id)
+            ?: return Result.failure(IllegalStateException(L(R.string.oidc_not_configured)))
+        return runCatching {
+            val baseConfig = session.toConfig()
+            val config = if (baseConfig.authorizationEndpoint.isNotBlank() && baseConfig.tokenEndpoint.isNotBlank()) {
+                baseConfig
+            } else {
+                OidcDiscovery.discoverFromIssuer(baseConfig.issuer, baseConfig.clientId, baseConfig.scopes, OidcAuth.tokenClient())
+                    ?: throw IllegalStateException(L(R.string.oidc_discovery_failed))
+            }
+            val updated = OidcBrowser.signIn(context, config)
+            OidcAuth.save(server.id, updated)
+            OidcAuth.update(AppModel.servers)
+            needsReauth = false
+            connect()
+        }
     }
 
     fun camera(name: String): CameraConfig? = config?.cameras?.get(name)
@@ -266,10 +301,11 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
 
     /** "6 cameras · v0.18 · Local" or "Offline · last seen 2 days ago". */
     val metaLine: String
-        get() = when (status) {
-            ConnectionStatus.Connecting -> L(R.string.connecting)
-            is ConnectionStatus.Offline -> lastSeen?.let { L(R.string.offline_last_seen, Format.relative(it).lowercase()) } ?: L(R.string.offline)
-            ConnectionStatus.Online -> buildList {
+        get() = when {
+            needsReauth -> L(R.string.oidc_sign_in_expired)
+            status is ConnectionStatus.Connecting -> L(R.string.connecting)
+            status is ConnectionStatus.Offline -> lastSeen?.let { L(R.string.offline_last_seen, Format.relative(it).lowercase()) } ?: L(R.string.offline)
+            else -> buildList {
                 add(nl.wiebenieuwenhuis.tender.api.Lq(R.plurals.n_cameras, cameras.size, cameras.size))
                 version?.let { add(Format.shortVersion(it)) }
                 add(if (usingRemote) L(R.string.remote) else L(R.string.local))
@@ -312,6 +348,11 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
      * fails, or has not answered within a moment after the remote one did.
      */
     suspend fun connect() {
+        needsReauth = OidcAuth.needsReauth(server.id)
+        if (needsReauth) {
+            status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
+            return
+        }
         if (client == null) status = ConnectionStatus.Connecting
         val candidates = buildList {
             ServerConfig.normalizedUrl(server.url)?.let { add(it to false) }
@@ -358,12 +399,18 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
             result
         }
         val a = picked ?: run {
+            if (OidcAuth.needsReauth(server.id)) {
+                needsReauth = true
+                status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
+                return
+            }
             loginExpired = server.webLogin == true && (homeError is FrigateException.ProxyLogin || remoteError is FrigateException.ProxyLogin)
             val shown = shownError(homeError, remoteError)
             status = ConnectionStatus.Offline(shown.message ?: L(R.string.not_reachable))
             checkLocalNetwork(candidates.map { it.first }, homeError ?: shown)
             return
         }
+        needsReauth = false
         localNetworkBlocked = false
         loginExpired = false
         if (client != null && client?.baseUrl != a.client.baseUrl) stopActivityFeed()
@@ -453,10 +500,20 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
         }
         coroutineContextEnsureActive()
         if (s == null && sum == null) {
+            if (OidcAuth.needsReauth(server.id)) {
+                needsReauth = true
+                status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
+                return
+            }
             val lost = runCatching { c.version(4) }.exceptionOrNull()
             if (lost != null) {
-                if (server.webLogin == true && lost is FrigateException.ProxyLogin) loginExpired = true
-                status = ConnectionStatus.Offline(if (loginExpired) lost.message ?: "" else L(R.string.not_reachable))
+                if (OidcAuth.needsReauth(server.id)) {
+                    needsReauth = true
+                    status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
+                } else {
+                    if (server.webLogin == true && lost is FrigateException.ProxyLogin) loginExpired = true
+                    status = ConnectionStatus.Offline(if (loginExpired) lost.message ?: "" else L(R.string.not_reachable))
+                }
                 return
             }
         }
@@ -495,7 +552,12 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
                 scope.launch { if (socket === webSocket) handleActivity(msg) }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = ended(webSocket)
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = ended(webSocket)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                ended(webSocket)
+                if (response?.code == 401 && OidcAuth.hasSession(server.id)) {
+                    scope.launch { refresh() }
+                }
+            }
             private fun ended(ws: WebSocket) {
                 scope.launch {
                     if (socket === ws) { socket = null; activity.clear(); feedLive = false }

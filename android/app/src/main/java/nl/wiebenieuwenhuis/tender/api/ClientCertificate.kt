@@ -55,6 +55,7 @@ object ClientCertificate {
     fun update(servers: List<ServerConfig>) {
         ProxyHeaders.update(servers)
         ProxyLogin.update(servers)
+        OidcAuth.update(servers)
         val map = HashMap<String, String>()
         for (s in servers) {
             val alias = s.certAlias ?: continue
@@ -73,7 +74,9 @@ object ClientCertificate {
      */
     data class Choice(val alias: String?, val hosts: Set<String>, val trusted: Set<String> = emptySet(),
                       /** The extra headers chosen on the connect screen ([ProxyHeaders]). */
-                      val headers: Map<String, String> = emptyMap())
+                      val headers: Map<String, String> = emptyMap(),
+                      /** An OIDC Bearer token held on the connect screen while testing. */
+                      val bearerToken: String? = null)
 
     /**
      * A client for the connect screen's test: `alias` (also none: then no certificate, not the saved
@@ -81,18 +84,20 @@ object ClientCertificate {
      * nor leaves behind connections made with another choice. Close it with [closeTestClient].
      */
     fun testClient(alias: String?, urls: List<HttpUrl>, trusted: Set<String> = emptySet(),
-                   headers: Map<String, String> = emptyMap()): OkHttpClient {
-        val choice = Choice(alias, urls.map { it.host.lowercase() }.toSet(), trusted, headers)
+                   headers: Map<String, String> = emptyMap(), bearerToken: String? = null): OkHttpClient {
+        val choice = Choice(alias, urls.map { it.host.lowercase() }.toSet(), trusted, headers, bearerToken)
         val trust = ServerTrust.TrustManager(trustManager, choice)
         val context = newContext(HostKeyManager(choice), trust)
         return Http.client.newBuilder()
             .connectionPool(ConnectionPool())
             .sslSocketFactory(newSocketFactory { context }, trust)
             .hostnameVerifier(ServerTrust.hostnameVerifier(choice))
+            .authenticator(okhttp3.Authenticator.NONE)
             .apply {
-                // The headers chosen here, not the saved server's.
-                interceptors().removeAll { it is ProxyHeaders.HeaderInterceptor }
+                // The headers and bearer token chosen here, not the saved server's.
+                interceptors().removeAll { it is ProxyHeaders.HeaderInterceptor || it is OidcTokenManager.BearerInterceptor }
                 addInterceptor(ProxyHeaders.HeaderInterceptor(choice))
+                addInterceptor(OidcAuth.BearerInterceptor(choice))
             }
             .build()
     }

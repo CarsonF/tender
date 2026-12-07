@@ -58,6 +58,9 @@ object Http {
             .hostnameVerifier(ServerTrust.hostnameVerifier())
             // Extra headers for a proxy in front of a server ([ProxyHeaders]), on every request and socket.
             .addInterceptor(ProxyHeaders.HeaderInterceptor())
+            // OIDC Bearer tokens ([OidcAuth]), scoped per server host with proactive refresh and 401 retry.
+            .addInterceptor(OidcAuth.BearerInterceptor())
+            .authenticator(OidcAuth.TokenAuthenticator())
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)

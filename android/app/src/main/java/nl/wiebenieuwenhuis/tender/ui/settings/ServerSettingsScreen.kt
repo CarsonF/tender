@@ -158,6 +158,7 @@ fun ServerSettingsScreen(route: ServerSettingsRoute) {
                 EmptyState(Icons.Outlined.Dns, stringResource(R.string.settings_server_unavailable))
                 return@SettingsPage
             }
+            if (conn.needsReauth) nl.wiebenieuwenhuis.tender.ui.live.ReauthBanner(conn)
             StatusCard(conn)
             // The connection is the app's own setting for this server, and must be reachable when it is offline.
             SectionCard {

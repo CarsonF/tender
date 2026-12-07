@@ -111,4 +111,27 @@
     <string name="error_proxy_basic">Der Proxy vor Frigate fragt nach Benutzername und Passwort. Bearbeite den Server und gib sie ein.</string>
     <string name="error_proxy_basic_enter">Der Proxy vor Frigate fragt nach Benutzername und Passwort. Gib sie ein und versuche es erneut.</string>
     <string name="error_proxy_login">Der Proxy vor Frigate zeigt seine Anmeldeseite. Bearbeite den Server, um dich dort anzumelden.</string>
+    <string name="oidc_sso">Single Sign-On (SSO)</string>
+    <string name="oidc_sso_subtitle">Wird automatisch erkannt oder manuell eingerichtet</string>
+    <string name="oidc_manual_override">Manuelle OIDC-Einstellungen</string>
+    <string name="oidc_manual_override_subtitle">Issuer, Client-ID oder Scopes manuell festlegen</string>
+    <string name="oidc_issuer_url">Issuer-URL</string>
+    <string name="oidc_client_id">Client-ID</string>
+    <string name="oidc_scopes">Scopes</string>
+    <string name="oidc_sign_in_sso">Mit SSO anmelden</string>
+    <string name="oidc_sign_in_again">Erneut anmelden</string>
+    <string name="oidc_sign_out">Abmelden</string>
+    <string name="oidc_sign_out_title">Von SSO abmelden?</string>
+    <string name="oidc_sign_out_message">Deine SSO-Tokens werden beim Speichern von diesem Gerät entfernt.</string>
+    <string name="oidc_signed_in">Angemeldet</string>
+    <string name="oidc_signed_in_host">Angemeldet · %1$s</string>
+    <string name="oidc_detected_host">Erkannt · %1$s</string>
+    <string name="oidc_expired_host">Anmeldung abgelaufen · %1$s</string>
+    <string name="oidc_sign_in_expired">Anmeldung abgelaufen</string>
+    <string name="oidc_sign_in_expired_for">Anmeldung für %1$s abgelaufen</string>
+    <string name="oidc_sign_in_again_info">Melde dich erneut an, um wieder zu verbinden.</string>
+    <string name="oidc_session_expired">Deine SSO-Sitzung ist abgelaufen. Melde dich erneut an, um wieder zu verbinden.</string>
+    <string name="oidc_discovery_failed">Die OIDC-Konfiguration konnte von diesem Issuer nicht geladen werden.</string>
+    <string name="oidc_sign_in_failed">Anmeldung mit SSO fehlgeschlagen. Versuche es erneut.</string>
+    <string name="oidc_not_configured">SSO ist für diesen Server nicht eingerichtet.</string>
 </resources>

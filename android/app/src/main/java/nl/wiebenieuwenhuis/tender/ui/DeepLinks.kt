@@ -42,6 +42,7 @@ object DeepLinks {
 
     suspend fun handle(uri: Uri, nav: NavHostController) {
         if (uri.scheme != "frigate") return
+        if (uri.host.equals("oauth", ignoreCase = true)) return
         val arg = uri.pathSegments.firstOrNull()
         val conn: ServerConnection? = uri.getQueryParameter("server")?.let { name ->
             AppModel.orderedConnections.firstOrNull { it.server.name.equals(name, ignoreCase = true) }

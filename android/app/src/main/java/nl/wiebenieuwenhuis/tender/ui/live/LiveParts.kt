@@ -64,6 +64,8 @@ import kotlinx.coroutines.launch
 import nl.wiebenieuwenhuis.tender.R
 import nl.wiebenieuwenhuis.tender.api.CameraConfig
 import nl.wiebenieuwenhuis.tender.api.Format
+import nl.wiebenieuwenhuis.tender.api.L
+import nl.wiebenieuwenhuis.tender.api.OidcException
 import nl.wiebenieuwenhuis.tender.api.ReviewItem
 import nl.wiebenieuwenhuis.tender.api.Severity
 import nl.wiebenieuwenhuis.tender.api.nowSeconds
@@ -76,6 +78,7 @@ import nl.wiebenieuwenhuis.tender.ui.PlaybackRoute
 import nl.wiebenieuwenhuis.tender.ui.ServerSettingsRoute
 import nl.wiebenieuwenhuis.tender.ui.components.LabelIcon
 import nl.wiebenieuwenhuis.tender.ui.components.MessageDialog
+import nl.wiebenieuwenhuis.tender.ui.components.ProgressButton
 import nl.wiebenieuwenhuis.tender.ui.components.RemoteImage
 import nl.wiebenieuwenhuis.tender.ui.components.SmallSpinner
 import nl.wiebenieuwenhuis.tender.ui.components.VideoSurface
@@ -269,6 +272,51 @@ fun LocalNetworkBanner(servers: List<String>) {
         TextButton(onClick = { nl.wiebenieuwenhuis.tender.app.LocalNetwork.openSettings(ctx) }) {
             Text(stringResource(R.string.settings), maxLines = 1)
         }
+    }
+}
+
+/**
+ * Shown at the top of Live and Server Settings while an OIDC server's session has expired and
+ * needs the user to sign in again.
+ */
+@Composable
+fun ReauthBanner(conn: ServerConnection) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val tint = MaterialTheme.colorScheme.error
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Warning, null, tint = tint)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.oidc_sign_in_expired_for, conn.server.name), style = MaterialTheme.typography.titleSmall)
+            Text(
+                error ?: stringResource(R.string.oidc_sign_in_again_info),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (error != null) tint else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        ProgressButton(
+            text = stringResource(R.string.oidc_sign_in_again),
+            busy = busy,
+            onClick = {
+                scope.launch {
+                    busy = true; error = null
+                    conn.signInAgain(activity ?: ctx).onFailure { e ->
+                        if (e !is OidcException.Cancelled) error = e.message ?: L(R.string.oidc_sign_in_failed)
+                    }
+                    busy = false
+                }
+            },
+            filled = false,
+        )
     }
 }
 

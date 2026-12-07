@@ -228,6 +228,11 @@ fun LiveScreen() {
                 if (blocked.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "local-network") {
                     LocalNetworkBanner(blocked.map { it.server.name })
                 }
+                for (conn in conns.filter { it.needsReauth }) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "reauth-${conn.id}") {
+                        ReauthBanner(conn)
+                    }
+                }
                 if (AppModel.showRecentAlerts) item(span = { GridItemSpan(maxLineSpan) }, key = "alerts") { RecentAlertsStrip() }
                 if (conns.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "groups") {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -428,12 +433,30 @@ private fun TileWithMenu(conn: ServerConnection, cam: CameraConfig, wholePicture
 @Composable
 private fun OfflineCard(conn: ServerConnection, message: String) {
     val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
     var busy by remember { mutableStateOf(false) }
+    var signInError by remember { mutableStateOf<String?>(null) }
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.server_is_offline, conn.server.name), style = MaterialTheme.typography.titleSmall)
-            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ProgressButton(stringResource(R.string.try_again), busy, { scope.launch { busy = true; conn.connect(); busy = false } }, filled = false)
+            Text(signInError ?: message, style = MaterialTheme.typography.bodySmall,
+                color = if (signInError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (conn.needsReauth) {
+                ProgressButton(stringResource(R.string.oidc_sign_in_again), busy, {
+                    scope.launch {
+                        busy = true; signInError = null
+                        conn.signInAgain(activity ?: ctx).onFailure { e ->
+                            if (e !is nl.wiebenieuwenhuis.tender.api.OidcException.Cancelled) {
+                                signInError = e.message ?: nl.wiebenieuwenhuis.tender.api.L(R.string.oidc_sign_in_failed)
+                            }
+                        }
+                        busy = false
+                    }
+                }, filled = false)
+            } else {
+                ProgressButton(stringResource(R.string.try_again), busy, { scope.launch { busy = true; conn.connect(); busy = false } }, filled = false)
+            }
         }
     }
 }

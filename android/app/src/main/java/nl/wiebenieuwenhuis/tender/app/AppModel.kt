@@ -3,6 +3,7 @@ package nl.wiebenieuwenhuis.tender.app
 import android.content.Context
 import nl.wiebenieuwenhuis.tender.api.ProxyHeaders
 import nl.wiebenieuwenhuis.tender.api.ClientCertificate
+import nl.wiebenieuwenhuis.tender.api.OidcAuth
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -140,6 +141,9 @@ object AppModel {
     fun init(context: Context) {
         servers.addAll(Prefs.loadServers())
         Prefs.string("scope")?.let { s -> if (servers.any { it.id == s }) scopeSelection = Scope.Server(s) }
+        OidcAuth.setReauthListener { serverId, needs ->
+            scope.launch { connections[serverId]?.updateNeedsReauth(needs) }
+        }
         ClientCertificate.update(servers)
         for (s in servers) connections[s.id] = ServerConnection(s, scope)
         watchNetwork(context)
@@ -222,6 +226,7 @@ object AppModel {
         server.password = null
         ProxyHeaders.remove(server.id)
         if (server.webLogin == true) nl.wiebenieuwenhuis.tender.api.ProxyLogin.signOut(server)
+        OidcAuth.remove(server.id)
         connections[server.id]?.stopActivityFeed()
         servers.removeAll { it.id == server.id }
         connections.remove(server.id)

@@ -75,6 +75,13 @@ import nl.wiebenieuwenhuis.tender.api.FrigateException
 import nl.wiebenieuwenhuis.tender.api.FrigateJson
 import nl.wiebenieuwenhuis.tender.api.Http
 import nl.wiebenieuwenhuis.tender.api.L
+import nl.wiebenieuwenhuis.tender.api.OidcAuth
+import nl.wiebenieuwenhuis.tender.api.OidcBrowser
+import nl.wiebenieuwenhuis.tender.api.OidcConfig
+import nl.wiebenieuwenhuis.tender.api.OidcDiscovery
+import nl.wiebenieuwenhuis.tender.api.OidcException
+import nl.wiebenieuwenhuis.tender.api.OidcProbeResult
+import nl.wiebenieuwenhuis.tender.api.OidcSession
 import nl.wiebenieuwenhuis.tender.api.ProxyHeader
 import nl.wiebenieuwenhuis.tender.api.ProxyHeaders
 import nl.wiebenieuwenhuis.tender.api.ServerAddress
@@ -99,6 +106,8 @@ import nl.wiebenieuwenhuis.tender.ui.components.readableWidth
 import nl.wiebenieuwenhuis.tender.ui.theme.Palette
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -139,6 +148,15 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
     var headers by rememberSaveable(stateSaver = proxyHeadersSaver) {
         mutableStateOf(existing?.let { ProxyHeaders.stored(it.id) } ?: emptyList())
     }
+    val existingOidc = remember(existing?.id) { existing?.let { OidcAuth.session(it.id) } }
+    var oidcSession by remember { mutableStateOf(existingOidc) }
+    var discoveredOidc by remember { mutableStateOf<OidcConfig?>(existingOidc?.toConfig()) }
+    var manualOidc by rememberSaveable { mutableStateOf(false) }
+    var manualIssuer by rememberSaveable { mutableStateOf(existingOidc?.issuer ?: "") }
+    var manualClientId by rememberSaveable { mutableStateOf(existingOidc?.clientId ?: "") }
+    var manualScopes by rememberSaveable { mutableStateOf(existingOidc?.scopes?.joinToString(" ") ?: "") }
+    var signingIn by remember { mutableStateOf(false) }
+    var confirmSignOut by remember { mutableStateOf(false) }
     LaunchedEffect(certAlias) { certName = certAlias?.let { a -> withContext(Dispatchers.IO) { ClientCertificate.name(a) } } }
     val activity = LocalActivity.current
     var testing by remember { mutableStateOf(false) }
@@ -152,7 +170,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
     var remoteResult by remember { mutableStateOf<AddressResult?>(null) }
     // One address worked and the other did not: the next press saves anyway.
     var saveAnyway by remember { mutableStateOf(false) }
-    LaunchedEffect(url, remoteUrl, username, password, useRemote, headers, basicAuth) {
+    LaunchedEffect(url, remoteUrl, username, password, useRemote, headers, basicAuth, oidcSession, manualOidc, manualIssuer, manualClientId, manualScopes) {
         localResult = null; remoteResult = null; saveAnyway = false
     }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -174,6 +192,45 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
     val canSave = ServerConfig.normalizedUrl(url) != null
 
     val context = LocalContext.current
+
+    fun parseScopes(raw: String): List<String> =
+        OidcDiscovery.normalizeScopes(raw.split(Regex("[\\s,]+")).filter { it.isNotBlank() })
+
+    fun signInWithSso(explicitConfig: OidcConfig? = null) = scope.launch {
+        error = null
+        signingIn = true
+        val tokenHttp = OidcAuth.tokenClient()
+        try {
+            val config = when {
+                explicitConfig != null -> explicitConfig
+                manualOidc && manualIssuer.isNotBlank() -> {
+                    OidcDiscovery.discoverFromIssuer(
+                        issuer = manualIssuer,
+                        clientId = manualClientId.ifBlank { OidcDiscovery.DEFAULT_CLIENT_ID },
+                        scopes = parseScopes(manualScopes),
+                        http = tokenHttp,
+                    ) ?: run { error = L(R.string.oidc_discovery_failed); return@launch }
+                }
+                discoveredOidc != null -> discoveredOidc!!
+                else -> { error = L(R.string.oidc_discovery_failed); return@launch }
+            }
+            discoveredOidc = config
+            val session = OidcBrowser.signIn(activity ?: context, config, tokenHttp)
+            oidcSession = session
+            manualIssuer = session.issuer
+            manualClientId = session.clientId
+            manualScopes = session.scopes.joinToString(" ")
+        } catch (_: OidcException.Cancelled) {
+            // User dismissed the browser; leave the screen calm without an error.
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: L(R.string.oidc_sign_in_failed)
+        } finally {
+            signingIn = false
+        }
+    }
+
     fun testAndSave(triedBefore: Set<String> = emptySet()): kotlinx.coroutines.Job = scope.launch {
         // The login page counts as tried once it opened in this press, not because it was in use.
         val tried = if (signIn == "page") triedBefore else triedBefore + signIn
@@ -185,9 +242,19 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         if (wantsRemote && remoteGuesses.isEmpty()) { error = FrigateException.InvalidUrl().message; return@launch }
         headersProblem(headers, context)?.let { error = it; return@launch }
         testing = true
-        // The test uses the certificates chosen here (or none), before anything is saved.
         val sent = ProxyHeaders.with(ProxyHeaders.map(headers), basicAuth, username, password)
-        val testHttp = ClientCertificate.testClient(certAlias, guesses + remoteGuesses, trusted.toSet(), sent)
+        // Refresh an existing server's expiring OIDC token before building the test client.
+        if (existing != null && oidcSession == existingOidc && oidcSession != null && oidcSession?.needsReauth == false) {
+            withContext(Dispatchers.IO) { OidcAuth.manager.activeTokenForRequest(existing.id) }
+            oidcSession = OidcAuth.session(existing.id)
+        }
+        val extraClients = mutableListOf<OkHttpClient>()
+        fun buildTestClient(bearer: String?): OkHttpClient =
+            ClientCertificate.testClient(certAlias, guesses + remoteGuesses, trusted.toSet(), sent, bearer)
+                .also { extraClients += it }
+        // The test uses the certificates, headers and token chosen here (or none), before anything is saved.
+        val initialBearer = oidcSession?.takeIf { !it.needsReauth && it.accessToken.isNotEmpty() }?.accessToken
+        val testHttp = buildTestClient(initialBearer)
         try {
             // Android 17: a server at home (or a name that resolves to one) needs local network access.
             val local = !LocalNetwork.granted &&
@@ -237,22 +304,88 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                 certAlias = certAlias,
                 trustedCertificates = trusted.takeIf { it.isNotEmpty() }?.sorted(),
             )
+            var activeHttp = testHttp
+            var signedInDuringTest = false
+            // If manual OIDC override is filled in and we haven't signed in to it yet, sign in first.
+            if (manualOidc && manualIssuer.isNotBlank() &&
+                (oidcSession == null || oidcSession?.needsReauth == true || oidcSession?.issuer?.trimEnd('/') != manualIssuer.trim().trimEnd('/'))
+            ) {
+                val cfg = OidcDiscovery.discoverFromIssuer(
+                    issuer = manualIssuer,
+                    clientId = manualClientId.ifBlank { OidcDiscovery.DEFAULT_CLIENT_ID },
+                    scopes = parseScopes(manualScopes),
+                    http = OidcAuth.tokenClient(testHttp),
+                ) ?: run { error = L(R.string.oidc_discovery_failed); return@launch }
+                discoveredOidc = cfg
+                val session = try {
+                    OidcBrowser.signIn(activity ?: context, cfg, OidcAuth.tokenClient(testHttp))
+                } catch (_: OidcException.Cancelled) {
+                    return@launch
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.message ?: L(R.string.oidc_sign_in_failed)
+                    return@launch
+                }
+                oidcSession = session
+                signedInDuringTest = true
+                activeHttp = buildTestClient(session.accessToken)
+            }
             // Each address that answered logs in on its own, so a remote address that does not
             // work is found now and not when away from home.
-            suspend fun login(at: HttpUrl?): Exception? {
+            suspend fun login(at: HttpUrl?, clientHttp: OkHttpClient): Exception? {
                 at ?: return null
                 return try {
-                    ServerConnection.authenticate(FrigateClient(at, testHttp), server, password); null
+                    ServerConnection.authenticate(FrigateClient(at, clientHttp), server, password); null
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     e
                 }
             }
-            val (localFailure, remoteFailure) = coroutineScope {
-                val a = async { login(found) }
-                val b = async { login(remoteFound) }
+            var (localFailure, remoteFailure) = coroutineScope {
+                val a = async { login(found, activeHttp) }
+                val b = async { login(remoteFound, activeHttp) }
                 a.await() to b.await()
+            }
+            // RFC 9728 auto-discovery: an address that refused the app may advertise SSO, which goes
+            // before the proxy's login page (a web view cannot use passkeys).
+            if (!signedInDuringTest && ((found != null && localFailure != null) || (remoteFound != null && remoteFailure != null))) {
+                val probeTargets = buildList {
+                    if (found != null && localFailure != null) add(found)
+                    if (remoteFound != null && remoteFailure != null) add(remoteFound)
+                }
+                val discovered = probeTargets.firstNotNullOfOrNull { target ->
+                    when (val p = runCatching { OidcDiscovery.probe(target, testHttp) }.getOrNull()) {
+                        is OidcProbeResult.OidcRequired -> p.config
+                        else -> null
+                    }
+                }
+                if (discovered != null) {
+                    discoveredOidc = discovered
+                    manualIssuer = discovered.issuer
+                    manualClientId = discovered.clientId
+                    manualScopes = discovered.scopes.joinToString(" ")
+                    val session = try {
+                        OidcBrowser.signIn(activity ?: context, discovered, OidcAuth.tokenClient(testHttp))
+                    } catch (_: OidcException.Cancelled) {
+                        return@launch
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: L(R.string.oidc_sign_in_failed)
+                        return@launch
+                    }
+                    oidcSession = session
+                    activeHttp = buildTestClient(session.accessToken)
+                    val retried = coroutineScope {
+                        val a = async { login(found, activeHttp) }
+                        val b = async { login(remoteFound, activeHttp) }
+                        a.await() to b.await()
+                    }
+                    localFailure = retried.first
+                    remoteFailure = retried.second
+                }
             }
             // How to sign in follows from the answer: a proxy's login page opens here, and a proxy's
             // Basic sign-in or Frigate's own takes the username and password. Test again with that.
@@ -299,15 +432,17 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
             }
             url = baseStr
             remoteBase?.let { remoteUrl = it.toString().trimEnd('/') }
-            // Before saving the server, which picks up its headers.
+            // Before saving the server, which picks up its headers and OIDC session.
             ProxyHeaders.save(server.id, headers)
             if (signIn == "page") ProxyLogin.save(server)
             else if (existing?.webLogin == true) ProxyLogin.signOut(existing)
+            val savedOidc = oidcSession
+            if (savedOidc != null) OidcAuth.save(server.id, savedOidc) else if (existingOidc != null) OidcAuth.remove(server.id)
             AppModel.save(server, password.ifEmpty { null })
             if (!onboarding) nav.popBackStack()
         } finally {
             testing = false
-            ClientCertificate.closeTestClient(testHttp)
+            for (c in extraClients) ClientCertificate.closeTestClient(c)
         }
     }
 
@@ -317,6 +452,26 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         val host = ServerAddress.candidates(if (useRemote && remoteUrl.isNotBlank()) remoteUrl else url).firstOrNull()
         KeyChain.choosePrivateKeyAlias(act, { alias -> if (alias != null) scope.launch(Dispatchers.Main) { certAlias = alias } },
             null, null, host?.host, host?.port ?: -1, certAlias)
+    }
+
+    val hasOidc = oidcSession != null || discoveredOidc != null
+    val oidcCard: @Composable () -> Unit = {
+        OidcCard(
+            session = oidcSession,
+            discovered = discoveredOidc,
+            manual = manualOidc,
+            onManualChange = { manualOidc = it },
+            issuer = manualIssuer,
+            onIssuerChange = { manualIssuer = it },
+            clientId = manualClientId,
+            onClientIdChange = { manualClientId = it },
+            scopes = manualScopes,
+            onScopesChange = { manualScopes = it },
+            busy = signingIn,
+            enabled = !testing,
+            onSignIn = { signInWithSso() },
+            onSignOut = { confirmSignOut = true },
+        )
     }
 
     ScreenScaffold(title, showsBack = !onboarding) { pad ->
@@ -397,6 +552,8 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                         remoteResult?.let { ResultLine(it) }
                     }
                 }
+                // Shown once found: Test and save discovers it (RFC 9728), or it is set under Advanced.
+                if (hasOidc) oidcCard()
                 SectionCard {
                     // Folds the client certificate and headers away; open when one is set.
                     Row(Modifier.fillMaxWidth().clickable { showAdvanced = !showAdvanced }.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -421,6 +578,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                     }
                 }
                 HeadersCard(headers) { headers = it }
+                if (!hasOidc) oidcCard()
                 } }
                 // Another certificate: the message about the last test no longer applies.
                 LaunchedEffect(certAlias) { error = null }
@@ -466,6 +624,13 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         confirmText = stringResource(R.string.remove),
         onConfirm = { certAlias = null },
         onDismiss = { confirmRemoveCertificate = false },
+    )
+    if (confirmSignOut) ConfirmDialog(
+        title = stringResource(R.string.oidc_sign_out_title),
+        message = stringResource(R.string.oidc_sign_out_message),
+        confirmText = stringResource(R.string.oidc_sign_out),
+        onConfirm = { oidcSession = null },
+        onDismiss = { confirmSignOut = false },
     )
     if (confirmDelete && existing != null) ConfirmDialog(
         title = stringResource(R.string.remove_named, existing.name),
@@ -536,6 +701,127 @@ private fun HeadersCard(headers: List<ProxyHeader>, onChange: (List<ProxyHeader>
                     IconButton(onClick = { onChange(headers.filter { it.id != header.id }) }) {
                         Icon(Icons.Filled.RemoveCircle, contentDescription = stringResource(R.string.remove_header), tint = MaterialTheme.colorScheme.error)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OidcCard(
+    session: OidcSession?,
+    discovered: OidcConfig?,
+    manual: Boolean,
+    onManualChange: (Boolean) -> Unit,
+    issuer: String,
+    onIssuerChange: (String) -> Unit,
+    clientId: String,
+    onClientIdChange: (String) -> Unit,
+    scopes: String,
+    onScopesChange: (String) -> Unit,
+    busy: Boolean,
+    enabled: Boolean,
+    onSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val activeIssuer = session?.issuer ?: discovered?.issuer
+    val issuerHost = activeIssuer?.toHttpUrlOrNull()?.host ?: activeIssuer
+    val signedIn = session != null && !session.needsReauth && session.accessToken.isNotEmpty()
+    val expired = session != null && session.needsReauth
+
+    SectionCard {
+        Column(Modifier.fillMaxWidth()) {
+            if (signedIn || expired || discovered != null) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(
+                            when {
+                                signedIn -> Palette.status.online
+                                expired -> MaterialTheme.colorScheme.error
+                                else -> Palette.status.warning
+                            },
+                            size = 8.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.oidc_sso), style = MaterialTheme.typography.bodyLarge)
+                            val statusText = when {
+                                signedIn && issuerHost != null -> stringResource(R.string.oidc_signed_in_host, issuerHost)
+                                signedIn -> stringResource(R.string.oidc_signed_in)
+                                expired && issuerHost != null -> stringResource(R.string.oidc_expired_host, issuerHost)
+                                expired -> stringResource(R.string.oidc_sign_in_expired)
+                                issuerHost != null -> stringResource(R.string.oidc_detected_host, issuerHost)
+                                else -> stringResource(R.string.oidc_sso_subtitle)
+                            }
+                            Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ProgressButton(
+                            text = stringResource(if (signedIn || expired) R.string.oidc_sign_in_again else R.string.oidc_sign_in_sso),
+                            busy = busy,
+                            onClick = onSignIn,
+                            enabled = enabled,
+                            filled = !signedIn,
+                        )
+                        if (session != null) {
+                            TextButton(onClick = onSignOut, enabled = enabled && !busy) {
+                                Text(stringResource(R.string.oidc_sign_out), color = MaterialTheme.colorScheme.error, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            SwitchRow(
+                title = stringResource(if (activeIssuer != null) R.string.oidc_manual_override else R.string.oidc_sso),
+                checked = manual,
+                onCheckedChange = onManualChange,
+                subtitle = stringResource(if (activeIssuer != null) R.string.oidc_manual_override_subtitle else R.string.oidc_sso_subtitle),
+                enabled = enabled && !busy,
+            )
+            AnimatedVisibility(manual) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = issuer,
+                        onValueChange = onIssuerChange,
+                        label = { Text(stringResource(R.string.oidc_issuer_url)) },
+                        placeholder = { Text("https://auth.example.com/application/o/frigate/") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                    )
+                    OutlinedTextField(
+                        value = clientId,
+                        onValueChange = onClientIdChange,
+                        label = { Text(stringResource(R.string.oidc_client_id)) },
+                        placeholder = { Text(OidcDiscovery.DEFAULT_CLIENT_ID) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Next),
+                    )
+                    OutlinedTextField(
+                        value = scopes,
+                        onValueChange = onScopesChange,
+                        label = { Text(stringResource(R.string.oidc_scopes)) },
+                        placeholder = { Text(OidcDiscovery.DEFAULT_SCOPES.joinToString(" ")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
+                    )
+                    ProgressButton(
+                        text = stringResource(R.string.oidc_sign_in_sso),
+                        busy = busy,
+                        onClick = onSignIn,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled && issuer.isNotBlank(),
+                        filled = false,
+                    )
                 }
             }
         }

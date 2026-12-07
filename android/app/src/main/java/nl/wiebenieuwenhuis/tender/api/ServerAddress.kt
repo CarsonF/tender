@@ -158,10 +158,13 @@ object ServerAddress {
         // The whole time for connecting too: Http.withTimeout caps the connect timeout at 8 s, and a
         // connect timeout is just the no-reply case the longer retry is for.
         val client = http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
+        var needsOidcCheck = false
         val httpsPort = client.newCall(Request.Builder().url(url).build()).await().use { res ->
             val peek = if (res.code == 400 || res.code == 403) res.peekBody(4096).bytes() else ByteArray(0)
             val answer = when {
@@ -172,13 +175,39 @@ object ServerAddress {
                 base.scheme == "http" && FrigateClient.isHttpsPort(res.code, peek) -> null
                 // A proxy asking for a client certificate: the address is right, the error comes later.
                 (res.code == 400 || res.code == 403) && ClientCertificate.isRefusal(res, peek) -> Answer.FRIGATE
+                res.code in 300..399 -> {
+                    val loc = res.header("Location")?.let { url.resolve(it) }
+                    if (base.scheme == "http" && loc != null && loc.scheme == "https" &&
+                        loc.host.equals(base.host, ignoreCase = true) && !OidcDiscovery.isSsoRedirect(url, res)
+                    ) {
+                        null // http -> https upgrade to the same /api/version endpoint
+                    } else {
+                        // Not followed here, so any other redirect may be a proxy's login page.
+                        Answer.FRIGATE
+                    }
+                }
                 res.code != 200 -> Answer.OTHER
-                res.body.string().trim().firstOrNull()?.isDigit() == true -> Answer.FRIGATE
-                else -> Answer.OTHER
+                else -> {
+                    val body = res.body.string()
+                    when {
+                        body.trim().firstOrNull()?.isDigit() == true && body.trim().length < 40 -> Answer.FRIGATE
+                        OidcDiscovery.isHtmlResponse(res, body) -> {
+                            needsOidcCheck = true
+                            Answer.OTHER
+                        }
+                        else -> Answer.OTHER
+                    }
+                }
             }
             answer
         }
-        if (httpsPort == null) tryAddress(base.newBuilder().scheme("https").build(), timeoutMs, http) else Tried(httpsPort, base)
+        if (httpsPort == null) {
+            tryAddress(base.newBuilder().scheme("https").build(), timeoutMs, http)
+        } else if (needsOidcCheck && OidcDiscovery.fetchProtectedResource(base, client) != null) {
+            Tried(Answer.FRIGATE, base)
+        } else {
+            Tried(httpsPort, base)
+        }
     } catch (e: java.io.InterruptedIOException) {
         Tried(Answer.NO_REPLY, base)   // a timeout (SocketTimeoutException is one)
     } catch (e: kotlinx.coroutines.CancellationException) {

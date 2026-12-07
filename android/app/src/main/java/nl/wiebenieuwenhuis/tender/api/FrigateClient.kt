@@ -44,6 +44,8 @@ sealed class FrigateException(message: String) : IOException(message) {
     /** Cloudflare Access sent the request to its sign-in page, which an app cannot pass. */
     /** A proxy in front of Frigate sent the request to its login page ([ProxyLogin]). */
     class ProxyLogin : FrigateException(L(R.string.error_proxy_login))
+    /** The server's OIDC session expired and the user must sign in again. */
+    class OidcReauthRequired : FrigateException(L(R.string.oidc_session_expired))
 }
 
 private val JSON_TYPE = "application/json".toMediaType()
@@ -126,6 +128,11 @@ class FrigateClient(val baseUrl: HttpUrl, private val base: OkHttpClient? = null
         response.use { res ->
             val bytes = withContext(Dispatchers.IO) { res.body.bytes() }
             if (isLoginPage(res, req.url)) {
+                // An expired OIDC token is sent to the proxy's login page too.
+                OidcAuth.manager.serverIdForHost(req.url.host)?.let {
+                    OidcAuth.manager.markNeedsReauth(it)
+                    throw FrigateException.OidcReauthRequired()
+                }
                 // A server that signs in on the login page: its sign-in has expired.
                 throw FrigateException.ProxyLogin()
             }

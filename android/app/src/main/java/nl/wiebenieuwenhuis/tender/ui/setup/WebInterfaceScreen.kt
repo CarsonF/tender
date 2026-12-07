@@ -101,9 +101,16 @@ fun WebInterfaceScreen(route: WebInterfaceRoute) {
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress / 100f }
                         }
-                        // Extra headers for a proxy in front of the server go with the page itself; a web view
+                        // Extra headers (proxy headers + OIDC Bearer) go with the page itself; a web view
                         // cannot add them to what the page loads afterwards.
-                        loadUrl(url, nl.wiebenieuwenhuis.tender.api.ProxyHeaders.forHost(android.net.Uri.parse(url).host))
+                        val host = android.net.Uri.parse(url).host
+                        val extraHeaders = buildMap {
+                            putAll(nl.wiebenieuwenhuis.tender.api.ProxyHeaders.forHost(host))
+                            if (!containsKey("Authorization")) {
+                                nl.wiebenieuwenhuis.tender.api.OidcAuth.bearerHeaderForHost(host)?.let { put("Authorization", it) }
+                            }
+                        }
+                        loadUrl(url, extraHeaders)
                         web = this
                     }
                 },

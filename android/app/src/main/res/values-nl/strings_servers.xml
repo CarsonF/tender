@@ -111,4 +111,27 @@
     <string name="error_proxy_basic">De proxy voor Frigate vraagt om een gebruikersnaam en wachtwoord. Bewerk de server en vul ze in.</string>
     <string name="error_proxy_basic_enter">De proxy voor Frigate vraagt om een gebruikersnaam en wachtwoord. Vul ze in en probeer het opnieuw.</string>
     <string name="error_proxy_login">De proxy voor Frigate toont zijn loginpagina. Bewerk de server om daar in te loggen.</string>
+    <string name="oidc_sso">Single sign-on (SSO)</string>
+    <string name="oidc_sso_subtitle">Wordt automatisch herkend, of handmatig in te stellen</string>
+    <string name="oidc_manual_override">Handmatige OIDC-instellingen</string>
+    <string name="oidc_manual_override_subtitle">Issuer, client-ID of scopes handmatig opgeven</string>
+    <string name="oidc_issuer_url">Issuer-URL</string>
+    <string name="oidc_client_id">Client-ID</string>
+    <string name="oidc_scopes">Scopes</string>
+    <string name="oidc_sign_in_sso">Inloggen met SSO</string>
+    <string name="oidc_sign_in_again">Opnieuw inloggen</string>
+    <string name="oidc_sign_out">Uitloggen</string>
+    <string name="oidc_sign_out_title">Uitloggen bij SSO?</string>
+    <string name="oidc_sign_out_message">Je SSO-tokens worden van dit apparaat verwijderd wanneer je bewaart.</string>
+    <string name="oidc_signed_in">Ingelogd</string>
+    <string name="oidc_signed_in_host">Ingelogd · %1$s</string>
+    <string name="oidc_detected_host">Herkend · %1$s</string>
+    <string name="oidc_expired_host">Sessie verlopen · %1$s</string>
+    <string name="oidc_sign_in_expired">Sessie verlopen</string>
+    <string name="oidc_sign_in_expired_for">Sessie verlopen voor %1$s</string>
+    <string name="oidc_sign_in_again_info">Log opnieuw in om weer te verbinden.</string>
+    <string name="oidc_session_expired">Je SSO-sessie is verlopen. Log opnieuw in om weer te verbinden.</string>
+    <string name="oidc_discovery_failed">Kon de OIDC-configuratie van deze issuer niet laden.</string>
+    <string name="oidc_sign_in_failed">Inloggen met SSO is mislukt. Probeer het opnieuw.</string>
+    <string name="oidc_not_configured">SSO is niet ingesteld voor deze server.</string>
 </resources>

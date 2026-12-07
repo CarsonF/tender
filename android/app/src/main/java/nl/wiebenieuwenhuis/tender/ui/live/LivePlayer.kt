@@ -33,6 +33,7 @@ import nl.wiebenieuwenhuis.tender.api.FrigateClient
 import nl.wiebenieuwenhuis.tender.api.FrigateJson
 import nl.wiebenieuwenhuis.tender.api.Http
 import nl.wiebenieuwenhuis.tender.api.L
+import nl.wiebenieuwenhuis.tender.api.OidcAuth
 import nl.wiebenieuwenhuis.tender.api.bool
 import nl.wiebenieuwenhuis.tender.api.dbl
 import nl.wiebenieuwenhuis.tender.api.get
@@ -262,6 +263,8 @@ private class PlayerBridge(val client: FrigateClient, val camera: String, val st
         if (fill) modes = listOf(modes.first())
         // MSE already failed in the native player.
         if (state.nativeFailed && modes.size > 1) modes = modes - "mse"
+        // The page's MSE WebSocket cannot send a Bearer token; WebRTC signals through the app.
+        if (OidcAuth.hasHost(client.baseUrl.host)) modes = modes.map { if (it == "mse") "webrtc" else it }.distinct()
         // Talking needs WebRTC (the only transport that sends audio back).
         if (state.talking) modes = listOf("webrtc")
         params = jsonOf(mapOf(

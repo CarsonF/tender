@@ -25,6 +25,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import nl.wiebenieuwenhuis.tender.api.Format
 import nl.wiebenieuwenhuis.tender.app.AppLock
+import nl.wiebenieuwenhuis.tender.api.OidcBrowser
 import nl.wiebenieuwenhuis.tender.app.AppModel
 import nl.wiebenieuwenhuis.tender.app.Appearance
 import nl.wiebenieuwenhuis.tender.app.LocalNetwork
@@ -42,7 +43,7 @@ class MainActivity : FragmentActivity() {
         // Light icons until the theme below knows the appearance.
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         current = this
-        pendingUri = intent?.data
+        intent?.data?.let { if (!OidcBrowser.handleCallback(it)) pendingUri = it }
         // TV: the keyboard only when a text field asks for it, not by itself when the window gets
         // focus back (Android shows it then on large screens, also over the Live grid).
         if (nl.wiebenieuwenhuis.tender.ui.components.Tv.isTv) window.setSoftInputMode(
@@ -68,6 +69,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         AppLock.resumed(this)
+        OidcBrowser.onActivityResumed()
     }
 
     /**
@@ -133,9 +135,14 @@ class MainActivity : FragmentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onPause() {
+        OidcBrowser.onActivityPaused()
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.data?.let { pendingUri = it }
+        intent.data?.let { if (!OidcBrowser.handleCallback(it)) pendingUri = it }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
