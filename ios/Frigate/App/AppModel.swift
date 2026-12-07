@@ -136,9 +136,18 @@ final class ServerConnection: Identifiable {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.status = .needsSignIn
+                self.client = nil
                 self.stopActivityFeed()
             }
         }
+    }
+
+    /// Clears stored OIDC tokens immediately and disconnects until the user signs in again.
+    func signOutSSO() {
+        OAuthAuth.signOut(for: server.id)
+        stopActivityFeed()
+        client = nil
+        status = .needsSignIn
     }
 
     deinit {

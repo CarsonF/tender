@@ -149,6 +149,13 @@ enum OAuthAuth {
         if rebuildHostMap() { HLSProxy.shared.renewSessions() }
     }
 
+    /// Clears access and refresh tokens immediately while keeping the OIDC config for one-tap re-sign-in.
+    static func signOut(for id: UUID) {
+        Task { await coordinator.cancelInFlight(for: id) }
+        guard let existing = stored(for: id) else { return }
+        markReauthRequired(for: id, session: existing)
+    }
+
     fileprivate static func commitRefreshed(_ updated: OAuthSession, for id: UUID) -> String {
         sessionCache.withLock { $0[id] = updated }
         if let data = try? JSONEncoder().encode(updated) {

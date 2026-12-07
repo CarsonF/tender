@@ -33165,18 +33165,18 @@
         }
       }
     },
-    "SSO tokens are removed when you save.": {
+    "You'll need to sign in again to connect to this server.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "SSO-Tokens werden beim Speichern entfernt."
+            "value": "Du musst dich erneut anmelden, um dich mit diesem Server zu verbinden."
           }
         },
         "nl": {
           "stringUnit": {
             "state": "translated",
-            "value": "SSO-tokens worden verwijderd als je opslaat."
+            "value": "Je moet opnieuw inloggen om verbinding te maken met deze server."
           }
         }
       }

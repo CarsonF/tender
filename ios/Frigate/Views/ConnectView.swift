@@ -215,9 +215,16 @@ struct ConnectView: View {
             Button("Sign out", role: .destructive) {
                 oauthChange = .remove
                 resetResults()
+                if let existing {
+                    if let conn = model.connections[existing.id] {
+                        conn.signOutSSO()
+                    } else {
+                        OAuthAuth.signOut(for: existing.id)
+                    }
+                }
             }
         } message: {
-            Text("SSO tokens are removed when you save.")
+            Text("You'll need to sign in again to connect to this server.")
         }
         .fileImporter(isPresented: $importingCertificate, allowedContentTypes: [.pkcs12]) { result in
             guard case .success(let url) = result else { return }
@@ -499,9 +506,17 @@ struct ConnectView: View {
             }
             let session = try await OAuthAuth.authorize(config: config, certificate: choice)
             discoveredOAuth = config
-            oauthChange = .set(session)
             showManualOIDC = false
             resetResults()
+            if let existing {
+                OAuthAuth.save(session, for: existing.id)
+                oauthChange = .keep
+                if let conn = model.connections[existing.id] {
+                    Task { await conn.connect() }
+                }
+            } else {
+                oauthChange = .set(session)
+            }
         } catch OAuthError.cancelled {
             // Dismissed by the user: leave the form ready to retry without showing an error.
         } catch {
