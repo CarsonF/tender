@@ -157,8 +157,18 @@ class ServerConnection(server: ServerConfig, private val scope: CoroutineScope) 
         needsReauth = value
         if (value) {
             stopActivityFeed()
+            client = null
             status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
         }
+    }
+
+    /** Clears stored OIDC tokens immediately and disconnects until the user signs in again. */
+    fun signOutSso() {
+        OidcAuth.manager.markNeedsReauth(server.id)
+        stopActivityFeed()
+        client = null
+        needsReauth = true
+        status = ConnectionStatus.Offline(L(R.string.oidc_session_expired))
     }
 
     /** Re-authenticates an OIDC server (Device Code on TV/browserless, else system browser) and reconnects. */

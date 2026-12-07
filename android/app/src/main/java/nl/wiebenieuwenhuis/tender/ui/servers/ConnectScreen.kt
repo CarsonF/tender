@@ -5,6 +5,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.clickable
 import nl.wiebenieuwenhuis.tender.api.ProxyLogin
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -232,6 +234,11 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
             manualIssuer = session.issuer
             manualClientId = session.clientId
             manualScopes = session.scopes.joinToString(" ")
+            if (existing != null) {
+                OidcAuth.save(existing.id, session)
+                OidcAuth.update(AppModel.servers)
+                AppModel.connections[existing.id]?.let { conn -> scope.launch { conn.connect() } }
+            }
         } catch (_: OidcException.Cancelled) {
             // User dismissed the browser or QR dialog; leave the screen calm without an error.
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -652,7 +659,13 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         title = stringResource(R.string.oidc_sign_out_title),
         message = stringResource(R.string.oidc_sign_out_message),
         confirmText = stringResource(R.string.oidc_sign_out),
-        onConfirm = { oidcSession = null },
+        onConfirm = {
+            oidcSession = null
+            if (existing != null) {
+                AppModel.connections[existing.id]?.signOutSso()
+                    ?: OidcAuth.manager.markNeedsReauth(existing.id)
+            }
+        },
         onDismiss = { confirmSignOut = false },
     )
     if (confirmDelete && existing != null) ConfirmDialog(
@@ -785,12 +798,20 @@ private fun OidcCard(
                             Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val signInFocus = remember { FocusRequester() }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .focusGroup()
+                            .focusProperties { onEnter = { signInFocus.requestFocus() } },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         ProgressButton(
                             text = stringResource(if (signedIn || expired) R.string.oidc_sign_in_again else R.string.oidc_sign_in_sso),
                             busy = busy,
                             onClick = onSignIn,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).focusRequester(signInFocus),
                             enabled = enabled,
                             filled = !signedIn,
                         )
