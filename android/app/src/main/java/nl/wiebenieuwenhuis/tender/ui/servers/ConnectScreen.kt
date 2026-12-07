@@ -8,6 +8,10 @@ import nl.wiebenieuwenhuis.tender.api.ProxyLogin
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.runtime.withFrameNanos
+import nl.wiebenieuwenhuis.tender.ui.components.Tv
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +54,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -191,11 +194,16 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
     val canSave = ServerConfig.normalizedUrl(url) != null
 
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val saveFocus = remember { FocusRequester() }
 
     fun parseScopes(raw: String): List<String> =
         OidcDiscovery.normalizeScopes(raw.split(Regex("[\\s,]+")).filter { it.isNotBlank() })
 
     fun signInWithSso(explicitConfig: OidcConfig? = null, preferDeviceFlow: Boolean = false) = scope.launch {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
         error = null
         signingIn = true
         val tokenHttp = OidcAuth.tokenClient()
@@ -245,8 +253,12 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
         val remoteGuesses = if (wantsRemote) ServerAddress.candidates(remoteUrl) else emptyList()
         if (wantsRemote && remoteGuesses.isEmpty()) { error = FrigateException.InvalidUrl().message; return@launch }
         headersProblem(headers, context)?.let { error = it; return@launch }
+        // Clear focus before disabling the button, else Compose on TV jumps focus up into a text field.
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
         testing = true
         val sent = ProxyHeaders.with(ProxyHeaders.map(headers), basicAuth, username, password)
+        var saved = false
         // Refresh an existing server's expiring OIDC token before building the test client.
         if (existing != null && oidcSession == existingOidc && oidcSession != null && oidcSession?.needsReauth == false) {
             withContext(Dispatchers.IO) { OidcAuth.manager.activeTokenForRequest(existing.id) }
@@ -443,10 +455,15 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
             val savedOidc = oidcSession
             if (savedOidc != null) OidcAuth.save(server.id, savedOidc) else if (existingOidc != null) OidcAuth.remove(server.id)
             AppModel.save(server, password.ifEmpty { null })
+            saved = true
             if (!onboarding) nav.popBackStack()
         } finally {
             testing = false
             for (c in extraClients) ClientCertificate.closeTestClient(c)
+            if (!saved && Tv.isTv) {
+                withFrameNanos { }
+                runCatching { saveFocus.requestFocus() }
+            }
         }
     }
 
@@ -600,7 +617,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
                         saveAnyway -> stringResource(R.string.save_anyway)
                         else -> stringResource(R.string.test_and_save)
                     }, testing, { testAndSave() },
-                    Modifier.fillMaxWidth().height(52.dp), enabled = canSave,
+                    Modifier.fillMaxWidth().height(52.dp).focusRequester(saveFocus), enabled = canSave,
                 )
                 Text(stringResource(R.string.credentials_stored), Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)

@@ -33,10 +33,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -214,7 +216,10 @@ fun OidcDeviceSignInDialog(
     var state by remember(config) { mutableStateOf<DeviceSignInState>(DeviceSignInState.Loading) }
     var secondsLeft by remember(config) { mutableLongStateOf(0L) }
     val primaryFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val issuerHost = remember(config.issuer) { config.issuer.toHttpUrlOrNull()?.host }
+
+    LaunchedEffect(Unit) { keyboard?.hide() }
 
     // Start device authorization + poll until approved, expired, failed, or cancelled.
     LaunchedEffect(config, attempt) {
@@ -264,7 +269,10 @@ fun OidcDeviceSignInDialog(
 
     // Move D-pad focus onto the primary actionable button whenever the dialog enters a new phase.
     LaunchedEffect(state is DeviceSignInState.Expired || state is DeviceSignInState.Failed, state is DeviceSignInState.Waiting) {
-        if (Tv.isTv) runCatching { primaryFocus.requestFocus() }
+        if (Tv.isTv) {
+            withFrameNanos { }
+            runCatching { primaryFocus.requestFocus() }
+        }
     }
 
     Dialog(
