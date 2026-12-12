@@ -217,9 +217,7 @@ struct ChatView: View {
             if let conn, connections.count > 1 {
                 Menu {
                     ForEach(connections) { c in
-                        Button { model.chatServerID = c.server.id } label: {
-                            if c.server.id == conn.server.id { Label(c.server.name, systemImage: "checkmark") } else { Text(c.server.name) }
-                        }
+                        MenuCheck(c.server.name, isOn: c.server.id == conn.server.id) { model.chatServerID = c.server.id }
                     }
                 } label: {
                     HStack(spacing: 6) {

@@ -88,10 +88,7 @@ struct ReviewFilterBar: View {
         if set.contains(value) { set.remove(value) } else { set.insert(value) }
     }
 
-    @ViewBuilder
     private func option(_ title: String, _ on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if on { Label(title, systemImage: "checkmark") } else { Text(title) }
-        }
+        MenuCheck(title, isOn: on, action: action)
     }
 }

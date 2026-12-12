@@ -680,9 +680,7 @@ struct PlaybackView: View {
     private var cameraMenu: some View {
             Menu {
                 ForEach(conn?.cameras ?? [], id: \.name) { cam in
-                    Button { selectCamera(cam.name) } label: {
-                        if cam.name == camera { Label(cam.displayName, systemImage: "checkmark") } else { Text(cam.displayName) }
-                    }
+                    MenuCheck(cam.displayName, isOn: cam.name == camera) { selectCamera(cam.name) }
                 }
             } label: {
                 VStack(spacing: 2) {
@@ -803,15 +801,10 @@ struct PlaybackView: View {
                 Menu {
                     Section("Quality") {
                         ForEach(RecordingQuality.allCases, id: \.self) { q in
-                            // A title and a second line (codec and audio, as in Frigate's menu); the
-                            // checkmark as the item's image.
-                            Button { setQuality(q) } label: {
-                                Text(q.title)
-                                if let detail = q == .auto ? L("Original, low quality on a slow connection") : cov?.summary(q.rawValue) {
-                                    Text(detail)
-                                }
-                                if q == quality { Image(systemName: "checkmark") }
-                            }
+                            // A title and a second line (codec and audio, as in Frigate's menu).
+                            MenuCheck(q.title,
+                                      subtitle: q == .auto ? L("Original, low quality on a slow connection") : cov?.summary(q.rawValue),
+                                      isOn: q == quality) { setQuality(q) }
                         }
                     }
                 } label: {
@@ -886,9 +879,7 @@ struct PlaybackView: View {
     private var speedMenu: some View {
         Menu {
             ForEach([Float(0.5), 1, 2], id: \.self) { r in
-                Button { player.setRate(r) } label: {
-                    if player.rate == r { Label(rateTitle(r), systemImage: "checkmark") } else { Text(rateTitle(r)) }
-                }
+                MenuCheck(rateTitle(r), isOn: player.rate == r) { player.setRate(r) }
             }
         } label: {
             Text(rateTitle(player.rate))

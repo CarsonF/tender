@@ -419,9 +419,7 @@ struct PlaybackOverlayControls: View {
             OverlayButton(systemImage: "goforward.10", size: size, label: "Forward 10 seconds") { player.skip(10); onUse() }
             Menu {
                 ForEach(Self.rates, id: \.self) { r in
-                    Button { player.setRate(r); onUse() } label: {
-                        if player.rate == r { Label(Self.rateTitle(r), systemImage: "checkmark") } else { Text(Self.rateTitle(r)) }
-                    }
+                    MenuCheck(Self.rateTitle(r), isOn: player.rate == r) { player.setRate(r); onUse() }
                 }
             } label: {
                 Text(Self.rateTitle(player.rate))

@@ -179,9 +179,7 @@ struct FaceLibraryView: View {
     private var serverPicker: some View {
         Menu {
             ForEach(connections) { c in
-                Button { serverID = c.server.id } label: {
-                    if c.server.id == conn?.server.id { Label(c.server.name, systemImage: "checkmark") } else { Text(c.server.name) }
-                }
+                MenuCheck(c.server.name, isOn: c.server.id == conn?.server.id) { serverID = c.server.id }
             }
         } label: {
             Chip(title: conn?.server.name ?? "", systemImage: "server.rack", trailingChevron: true)

@@ -355,13 +355,11 @@ struct CameraView: View {
             Menu {
                 // The stream is picked on the video itself (streamChip). The playback type is
                 // remembered per camera, also for its tile in Live.
-                // Plain buttons: a Picker in a Menu becomes a "Playback ›" submenu on the Mac.
+                // MenuCheck, not a Picker: a Picker in a Menu becomes a "Playback ›" submenu on the Mac.
                 ForEach([(LivePlayerState.Mode.auto, L("Automatic")), (.mse, "MSE"), (.webrtc, "WebRTC"), (.mjpeg, "MJPEG")], id: \.0) { mode, title in
-                    Button {
+                    MenuCheck(title, isOn: player.preferred == mode) {
                         player.preferred = mode
                         LivePlayerState.saveMode(mode, server: route.serverID, camera: route.camera)
-                    } label: {
-                        if player.preferred == mode { Label(title, systemImage: "checkmark") } else { Text(title) }
                     }
                 }
                 Divider()
@@ -534,11 +532,9 @@ struct CameraView: View {
     private var streamChip: some View {
         if streams.count > 1 {
             Menu {
-                // Plain buttons: a Picker in a Menu becomes a "Stream ›" submenu on the Mac.
+                // MenuCheck, not a Picker: a Picker in a Menu becomes a "Stream ›" submenu on the Mac.
                 ForEach(streams, id: \.name) { s in
-                    Button { streamChoice.wrappedValue = s.name } label: {
-                        if s.name == player.stream { Label(s.title, systemImage: "checkmark") } else { Text(s.title) }
-                    }
+                    MenuCheck(s.title, isOn: s.name == player.stream) { streamChoice.wrappedValue = s.name }
                 }
             } label: {
                 HStack(spacing: 4) {

@@ -112,9 +112,7 @@ struct ServersView: View {
                         Spacer()
                         Menu {
                             ForEach(Appearance.allCases, id: \.self) { choice in
-                                Button { model.appearance = choice } label: {
-                                    if choice == model.appearance { Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
-                                }
+                                MenuCheck(choice.title, isOn: choice == model.appearance) { model.appearance = choice }
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -430,9 +428,7 @@ private struct AppLockCard: View {
                     Spacer()
                     Menu {
                         ForEach(AppLock.Delay.allCases, id: \.self) { choice in
-                            Button { lock.delay = choice } label: {
-                                if choice == lock.delay { Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
-                            }
+                            MenuCheck(choice.title, isOn: choice == lock.delay) { lock.delay = choice }
                         }
                     } label: {
                         HStack(spacing: 4) {

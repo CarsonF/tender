@@ -499,12 +499,10 @@ struct PushSettingsView: View {
             Spacer()
             Menu {
                 ForEach(PushShared.Sound.allCases, id: \.self) { choice in
-                    Button {
+                    MenuCheck(choice.title, isOn: choice == sound) {
                         sound = choice
                         PushShared.sound = choice
                         SoundPreview.play(choice)
-                    } label: {
-                        if choice == sound { Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
                     }
                 }
             } label: {

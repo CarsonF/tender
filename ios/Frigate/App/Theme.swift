@@ -411,9 +411,7 @@ struct PickerRow<T: Hashable>: View {
             Spacer()
             Menu {
                 ForEach(options, id: \.self) { option in
-                    Button { set(option) } label: {
-                        if option == selection { Label(label(option), systemImage: "checkmark") } else { Text(label(option)) }
-                    }
+                    MenuCheck(label(option), isOn: option == selection) { set(option) }
                 }
             } label: {
                 HStack(spacing: 4) {

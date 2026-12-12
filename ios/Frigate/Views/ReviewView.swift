@@ -229,15 +229,15 @@ struct ReviewView: View {
                     .accessibilityLabel("Clear filters")
                 }
                 Menu {
-                    Button { cameraFilter = [] } label: { checkLabel(L("All cameras"), cameraFilter.isEmpty) }
+                    MenuCheck(L("All cameras"), isOn: cameraFilter.isEmpty) { cameraFilter = [] }
                     // With several servers, cameras are grouped under their server's name.
                     ForEach(connections) { conn in
                         Section(connections.count > 1 ? conn.server.name : "") {
                             ForEach(conn.cameras, id: \.name) { cam in
                                 let key = conn.cameraKey(cam.name)
-                                Button {
+                                MenuCheck(cam.displayName, isOn: cameraFilter.contains(key)) {
                                     if cameraFilter.contains(key) { cameraFilter.remove(key) } else { cameraFilter.insert(key) }
-                                } label: { checkLabel(cam.displayName, cameraFilter.contains(key)) }
+                                }
                             }
                         }
                     }
@@ -247,11 +247,11 @@ struct ReviewView: View {
                 }
                 if kind != .motion {
                     Menu {
-                        Button { labelFilter = [] } label: { checkLabel(L("All labels"), labelFilter.isEmpty) }
+                        MenuCheck(L("All labels"), isOn: labelFilter.isEmpty) { labelFilter = [] }
                         ForEach(availableLabels, id: \.self) { l in
-                            Button {
+                            MenuCheck(FrigateFormat.labelName(l).capitalizedFirst, isOn: labelFilter.contains(l)) {
                                 if labelFilter.contains(l) { labelFilter.remove(l) } else { labelFilter.insert(l) }
-                            } label: { checkLabel(FrigateFormat.labelName(l).capitalizedFirst, labelFilter.contains(l)) }
+                            }
                         }
                     } label: {
                         Chip(title: labelFilter.isEmpty ? L("Labels") : labelFilter.map(FrigateFormat.labelName).sorted().joined(separator: ", "),
@@ -259,16 +259,16 @@ struct ReviewView: View {
                     }
                     if !availableZones.isEmpty {
                         Menu {
-                            Button { zoneFilter = [] } label: { checkLabel(L("All zones"), zoneFilter.isEmpty) }
+                            MenuCheck(L("All zones"), isOn: zoneFilter.isEmpty) { zoneFilter = [] }
                             // With several servers, zones are grouped under their server's name.
                             ForEach(connections) { conn in
                                 let zones = conn.zones(in: cameraFilter)
                                 if !zones.isEmpty {
                                     Section(connections.count > 1 ? conn.server.name : "") {
                                         ForEach(zones, id: \.self) { z in
-                                            Button {
+                                            MenuCheck(FrigateFormat.prettyName(z), isOn: zoneFilter.contains(z)) {
                                                 if zoneFilter.contains(z) { zoneFilter.remove(z) } else { zoneFilter.insert(z) }
-                                            } label: { checkLabel(FrigateFormat.prettyName(z), zoneFilter.contains(z)) }
+                                            }
                                         }
                                     }
                                 }
@@ -286,9 +286,9 @@ struct ReviewView: View {
                 Menu {
                     let today = Calendar.current.startOfDay(for: Date())
                     let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
-                    Button { range = .last24Hours } label: { checkLabel(L("Last 24 hours"), range == .last24Hours) }
-                    Button { range = .day(today) } label: { checkLabel(L("Today"), range == .day(today)) }
-                    Button { range = .day(yesterday) } label: { checkLabel(L("Yesterday"), range == .day(yesterday)) }
+                    MenuCheck(L("Last 24 hours"), isOn: range == .last24Hours) { range = .last24Hours }
+                    MenuCheck(L("Today"), isOn: range == .day(today)) { range = .day(today) }
+                    MenuCheck(L("Yesterday"), isOn: range == .day(yesterday)) { range = .day(yesterday) }
                     Button { pickingDay = true } label: { Label("Pick date…", systemImage: "calendar") }
                 } label: {
                     Chip(title: range.title, outlined: range != .last24Hours, trailingChevron: true)
@@ -296,10 +296,6 @@ struct ReviewView: View {
             }
     }
 
-    @ViewBuilder
-    private func checkLabel(_ title: String, _ on: Bool) -> some View {
-        if on { Label(title, systemImage: "checkmark") } else { Text(title) }
-    }
 
     // MARK: List
 

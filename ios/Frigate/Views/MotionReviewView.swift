@@ -139,9 +139,7 @@ struct MotionReviewView: View {
             OverlayButton(systemImage: "goforward.10", size: size, label: "Forward 10 seconds") { move(to: wallTime + 10) }
             Menu {
                 ForEach([4.0, 8, 12, 16], id: \.self) { r in
-                    Button { rate = r } label: {
-                        if rate == r { Label("\(Int(r))x", systemImage: "checkmark") } else { Text("\(Int(r))x") }
-                    }
+                    MenuCheck("\(Int(r))x", isOn: rate == r) { rate = r }
                 }
             } label: {
                 Text("\(Int(rate))x")

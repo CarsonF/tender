@@ -609,11 +609,9 @@ struct CameraSettingsView: View {
     /// Normal or dedicated LPR camera, as Frigate's camera type; applies after a restart.
     private var typeRow: some View {
         Menu {
-            // Plain buttons: a Picker in a Menu becomes a "Type" submenu on the Mac.
+            // MenuCheck, not a Picker: a Picker in a Menu becomes a "Type" submenu on the Mac.
             ForEach([("generic", L("Normal")), ("lpr", L("Dedicated LPR"))], id: \.0) { value, title in
-                Button { Task { await setType(value) } } label: {
-                    if cameraType == value { Label(title, systemImage: "checkmark") } else { Text(title) }
-                }
+                MenuCheck(title, isOn: cameraType == value) { Task { await setType(value) } }
             }
         } label: {
             SettingsRow(icon: "car.rear", tint: Theme.accent, title: L("Type"),
