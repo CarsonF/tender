@@ -569,7 +569,7 @@ private fun TimelineCard(state: PlaybackState) {
 
 /** The horizontal timeline with the playhead line over its middle. */
 @Composable
-private fun PlayheadTimeline(state: PlaybackState, onVideo: Boolean, onUse: () -> Unit) {
+private fun PlayheadTimeline(state: PlaybackState, onVideo: Boolean, barArea: Dp = 30.dp, onUse: () -> Unit) {
     Box(contentAlignment = Alignment.TopCenter) {
         HorizontalTimeline(
             state.dayStart, state.dayEnd, { state.wallTime }, state.motion, state.visibleReviews, state.map,
@@ -579,8 +579,9 @@ private fun PlayheadTimeline(state: PlaybackState, onVideo: Boolean, onUse: () -
             modifier = Modifier.padding(top = 6.dp),
             onVideo = onVideo, onInteract = onUse, onScrubCancel = state::cancelScrub,
             onSelect = { state.play(it); onUse() },
+            barArea = barArea,
         )
-        Box(Modifier.width(2.dp).height(74.dp).background(MaterialTheme.colorScheme.primary))
+        Box(Modifier.width(2.dp).height(barArea + 44.dp).background(MaterialTheme.colorScheme.primary))
     }
 }
 
@@ -1091,7 +1092,7 @@ private fun LandscapeBody(state: PlaybackState, exporter: ClipExporter, actions:
                     }
                 }
                 // Middle: play controls centred, side buttons on the right.
-                Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(safe)) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(safe)) {
                     Box(Modifier.align(Alignment.TopStart).padding(10.dp)) { LowQualityNote(state) }
                     if (!state.map.isEmpty) {
                         Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1103,16 +1104,31 @@ private fun LandscapeBody(state: PlaybackState, exporter: ClipExporter, actions:
                             }
                             OverlayButton(Icons.Filled.Forward10, stringResource(R.string.playback_forward_10), 50.dp) { player.skip(10.0); state.keepOverlay() }
                         }
+                        val sideButtons: List<@Composable () -> Unit> = listOf(
+                            {
+                                OverlayButton(Icons.AutoMirrored.Filled.List, stringResource(R.string.playback_events)) {
+                                    state.showEventsPanel = true; state.keepOverlay()
+                                }
+                            },
+                            { SaveMenu(state, exporter, actions, 44.dp) },
+                            {
+                                OverlayMenuButton(RecordingPlayer.rateTitle(player.rate), stringResource(R.string.playback_speed), RecordingPlayer.rates,
+                                    player.rate, RecordingPlayer::rateTitle, onOpen = { state.menusOpen++; state.keepOverlay() },
+                                    onClose = { state.menusOpen--; state.keepOverlay() }) { player.changeRate(it); state.keepOverlay() }
+                            },
+                            { PlaybackSoundButton(onUse = state::keepOverlay) },
+                        )
+                        // One column, or two when the screen is too low for it: a phone on its side
+                        // with the camera row and the timeline had no room, and the column ran over
+                        // the top bar.
+                        val columns = if (maxHeight >= 44.dp * 4 + 12.dp * 3) 1 else 2
                         Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally) {
-                            OverlayButton(Icons.AutoMirrored.Filled.List, stringResource(R.string.playback_events)) {
-                                state.showEventsPanel = true; state.keepOverlay()
+                            for (row in sideButtons.chunked(columns)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    for (button in row) button()
+                                }
                             }
-                            SaveMenu(state, exporter, actions, 44.dp)
-                            OverlayMenuButton(RecordingPlayer.rateTitle(player.rate), stringResource(R.string.playback_speed), RecordingPlayer.rates,
-                                player.rate, RecordingPlayer::rateTitle, onOpen = { state.menusOpen++; state.keepOverlay() },
-                                onClose = { state.menusOpen--; state.keepOverlay() }) { player.changeRate(it); state.keepOverlay() }
-                            PlaybackSoundButton(onUse = state::keepOverlay)
                         }
                     }
                 }
@@ -1123,13 +1139,27 @@ private fun LandscapeBody(state: PlaybackState, exporter: ClipExporter, actions:
                 ) {
                     // The other cameras at this moment, above the timeline.
                     PlaybackCameraStrip(state, 46.dp, Modifier.padding(top = 8.dp), onVideo = true, margin = 8.dp, onUse = state::keepOverlay)
-                    PlayheadTimeline(state, onVideo = true, onUse = state::keepOverlay)
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
-                        HorizontalZoomButtons(state.timelineScale, { state.timelineScale = it }, Color.White.copy(alpha = 0.7f), state::keepOverlay)
-                        Spacer(Modifier.weight(1f))
+                    val liveButton: @Composable () -> Unit = {
                         OutlinedButton(onClick = actions.openLive, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.height(30.dp)) {
                             Text(stringResource(R.string.tab_live), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                    if (wide) {
+                        PlayheadTimeline(state, onVideo = true, onUse = state::keepOverlay)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            HorizontalZoomButtons(state.timelineScale, { state.timelineScale = it }, Color.White.copy(alpha = 0.7f), state::keepOverlay)
+                            Spacer(Modifier.weight(1f))
+                            liveButton()
+                        }
+                    } else {
+                        // A phone on its side: the zoom buttons and Live beside a lower timeline
+                        // instead of under it, so less of the video is covered.
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalZoomButtons(state.timelineScale, { state.timelineScale = it }, Color.White.copy(alpha = 0.7f),
+                                state::keepOverlay, vertical = true)
+                            Box(Modifier.weight(1f)) { PlayheadTimeline(state, onVideo = true, barArea = 20.dp, onUse = state::keepOverlay) }
+                            liveButton()
                         }
                     }
                 }

@@ -23,6 +23,8 @@ struct HorizontalTimeline: View {
 
     /// Seconds per point; owned by the parent so its zoom buttons can change it.
     @Binding var scale: Double
+    /// Height of the whole timeline for a given bar height, for the playhead drawn over it.
+    static func height(barArea: CGFloat, withIcons: Bool = true) -> CGFloat { barArea + 22 + (withIcons ? 22 : 0) }
     @State private var pinchBase: Double?
     @State private var dragStartTime: Double?
     @State private var fling = TimelineFling()
@@ -33,7 +35,8 @@ struct HorizontalTimeline: View {
     @State private var scrollZoomBase: Double?
 
     private let barWidth: CGFloat = 3
-    private let barArea: CGFloat = 30
+    /// Height of the motion bars; lower on a phone on its side, where the timeline covers the video.
+    var barArea: CGFloat = 30
     /// Row of event icons between the time labels and the bars.
     private var iconRow: CGFloat { onSelect == nil ? 0 : 22 }
     private let iconSize: CGFloat = 18

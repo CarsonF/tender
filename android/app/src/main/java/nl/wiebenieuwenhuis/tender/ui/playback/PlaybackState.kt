@@ -270,8 +270,12 @@ class PlaybackState(
 
     /** The hour played to its end: continue with the next hour that has recordings. */
     fun hourFinished() {
+        // From the first segment that starts in it: the hour's last segment runs a few seconds
+        // past the hour, so seeking to the hour itself landed in that segment again, replayed
+        // its last seconds and looped there.
         val start = chunkStart ?: return
-        val next = chunkEnd ?: (start + CHUNK)
+        val end = chunkEnd ?: (start + CHUNK)
+        val next = playSegments.firstOrNull { it.startTime >= end }?.startTime ?: end
         if (next < dayEnd) seek(next, autoplay = true, skipGap = true)
     }
 

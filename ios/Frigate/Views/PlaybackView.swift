@@ -319,8 +319,12 @@ struct PlaybackView: View {
         }
         .onChange(of: player.finishedCount) { _, _ in
             // Continue with the next hour that has recordings.
+            // From the first segment that starts in it: the hour's last segment runs a few
+            // seconds past the hour, so seeking to the hour itself landed in that segment
+            // again, replayed its last seconds and looped there.
             guard let chunkStart else { return }
-            let next = chunkEnd ?? chunkStart + chunkLength
+            let end = chunkEnd ?? chunkStart + chunkLength
+            let next = playSegments.first(where: { $0.startTime >= end })?.startTime ?? end
             if next < dayEnd { seek(toWall: next, autoplay: true, skipGap: true) }
         }
     }
@@ -1275,9 +1279,8 @@ struct PlaybackTimeline: View {
     @State private var scrollTime: Double?
     /// The zoom when a sideways scroll (or one with ⌘ or ⌃ held) started zooming.
     @State private var scrollZoomBase: Double?
-    /// When an event was last tapped. A tap that moves a little also ends a drag, which must
-    /// not then seek back to where the finger started.
-    @State private var lastTap = Date.distantPast
+    /// A finger is on the timeline: its touch stops a running fling.
+    @State private var touching = false
 
     /// Zoomed in far enough that rows are shorter than the activity buckets.
     private var usesSegments: Bool { secondsPerRow <= 30 && !segments.isEmpty }
@@ -1339,28 +1342,33 @@ struct PlaybackTimeline: View {
                                 if step != secondsPerRow { secondsPerRow = step }
                             })
                     }
-                    .simultaneousGesture(SpatialTapGesture().onEnded { tap in
-                        fling.cancel()
-                        if let r = review(at: tap.location, size: geo.size) {
-                            lastTap = Date()
-                            onSelect(r)
-                        }
-                    })
-                    .gesture(DragGesture(minimumDistance: 10)
+                    // Taps and drags in one gesture: a tap gesture beside the drag held the drag
+                    // back until the tap gave up, so the timeline stuck for a moment before it
+                    // followed the finger.
+                    .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { v in
+                            if !touching { touching = true; fling.cancel() }
                             // Two fingers pinching also move: no scrubbing while pinching.
                             if pinchBase != nil { return }
-                            if dragStartTime == nil { fling.cancel() }
+                            // Under 10 points it may still be a tap.
+                            if dragStartTime == nil && hypot(v.translation.width, v.translation.height) < 10 { return }
                             let base = dragStartTime ?? wallTime
                             if dragStartTime == nil { dragStartTime = base }
                             // Dragging down moves to later times (newest is on top).
                             onScrub(clamp(base + Double(v.translation.height) * secondsPerPoint))
                         }
                         .onEnded { v in
-                            // Only a drag that scrubbed: not the movement of a pinch.
-                            guard let base = dragStartTime else { onScrubCancel(); return }
+                            touching = false
+                            guard let base = dragStartTime else {
+                                // A tap selects the event under it. A pinch's movement scrubs nothing.
+                                if hypot(v.translation.width, v.translation.height) < 10 {
+                                    if let r = review(at: v.location, size: geo.size) { onSelect(r) }
+                                } else {
+                                    onScrubCancel()
+                                }
+                                return
+                            }
                             dragStartTime = nil
-                            if Date().timeIntervalSince(lastTap) < 0.5 { onScrubCancel(); return }
                             let released = clamp(base + Double(v.translation.height) * secondsPerPoint)
                             let snap = secondsPerPoint * 24
                             // A quick swipe keeps going, like scrolling.
@@ -1696,6 +1704,23 @@ extension PlaybackView {
         }
     }
 
+    private var eventsPanelButton: some View {
+        OverlayButton(systemImage: "list.bullet", label: "Events") {
+            withAnimation(.easeOut(duration: 0.2)) { showEventsPanel = true }
+            keepOverlay()
+        }
+    }
+
+    private var overlaySaveMenu: some View {
+        saveMenu.scaleEffect(44 / 36)
+            .simultaneousGesture(TapGesture().onEnded { menuOpen = true; keepOverlay() })
+    }
+
+    private var overlaySpeedMenu: some View {
+        speedMenu
+            .simultaneousGesture(TapGesture().onEnded { menuOpen = true; keepOverlay() })
+    }
+
     private var landscapeOverlay: some View {
         VStack(spacing: 0) {
             // Top bar
@@ -1743,16 +1768,25 @@ extension PlaybackView {
                 .pointerOver($pointerOnControls)
                 HStack {
                     Spacer()
-                    VStack(spacing: 12) {
-                        OverlayButton(systemImage: "list.bullet", label: "Events") {
-                            withAnimation(.easeOut(duration: 0.2)) { showEventsPanel = true }
-                            keepOverlay()
+                    // One column, or two when the screen is too low for it: an iPhone on its side
+                    // with the camera row and the timeline had no room, and the top bar slid off.
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 12) {
+                            eventsPanelButton
+                            overlaySaveMenu
+                            overlaySpeedMenu
+                            PlaybackSoundButton(player: player, onUse: keepOverlay)
                         }
-                        saveMenu.scaleEffect(44 / 36)
-                            .simultaneousGesture(TapGesture().onEnded { menuOpen = true; keepOverlay() })
-                        speedMenu
-                            .simultaneousGesture(TapGesture().onEnded { menuOpen = true; keepOverlay() })
-                        PlaybackSoundButton(player: player, onUse: keepOverlay)
+                        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                            GridRow {
+                                eventsPanelButton
+                                overlaySaveMenu
+                            }
+                            GridRow {
+                                overlaySpeedMenu
+                                PlaybackSoundButton(player: player, onUse: keepOverlay)
+                            }
+                        }
                     }
                     .pointerOver($pointerOnControls)
                     .padding(.trailing, 12)
@@ -1768,53 +1802,85 @@ extension PlaybackView {
                 .onPicture()
                 .pointerOver($pointerOnControls)
 
-            // Bottom: horizontal timeline.
-            ZStack(alignment: .top) {
-                HorizontalTimeline(dayStart: dayStart, dayEnd: dayEnd, wallTime: wallTime, motion: motion,
-                                   reviews: visibleReviews, map: map,
-                                   onScrub: { heldTime = nil; scrubTime = $0; preview.show($0 - annotationOffset) },
-                                   onScrubEnd: { t, snap in
-                                       finishScrub(at: t, snap: snap)
-                                       keepOverlay()
-                                   },
-                                   onInteract: keepOverlay,
-                                   onScrubCancel: { scrubTime = nil; preview.hide() },
-                                   onSelect: { play($0); keepOverlay() },
-                                   scale: $timelineScale)
-                    .padding(.top, 6)
-                Rectangle().fill(Theme.accent).frame(width: 2, height: 74).allowsHitTesting(false)
-            }
-            .overlay(alignment: .bottom) {
-                HStack(spacing: 16) {
-                    Button { timelineScale = min(timelineScale * 2, HorizontalTimeline.maxScale); keepOverlay() } label: {
-                        Image(systemName: "minus.magnifyingglass").font(.system(size: 18))
+            // Bottom: horizontal timeline. On a phone on its side it takes less height: the zoom
+            // buttons and Live sit beside it instead of under it, and the bars are lower, so
+            // less of the video is covered.
+            Group {
+                if isLandscape {
+                    HStack(spacing: 12) {
+                        VStack(spacing: 12) { overlayZoomOut; overlayZoomIn }
+                        overlayTimeline(barArea: 20)
+                        overlayLiveButton
                     }
-                    .accessibilityLabel("Zoom out")
-                    Button { timelineScale = max(timelineScale / 2, HorizontalTimeline.minScale); keepOverlay() } label: {
-                        Image(systemName: "plus.magnifyingglass").font(.system(size: 18))
-                    }
-                    .accessibilityLabel("Zoom in")
-                    Spacer()
-                    Button {
-                        model.tab = .live
-                        model.livePath = NavigationPath()
-                        model.livePath.append(CameraRoute(serverID: route.serverID, camera: camera))
-                    } label: {
-                        Text("Live").font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 12).padding(.vertical, 4)
-                            .overlay(Capsule().stroke(Theme.accent, lineWidth: 1))
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+                } else {
+                    overlayTimeline(barArea: 30)
+                        .overlay(alignment: .bottom) {
+                            HStack(spacing: 16) {
+                                overlayZoomOut
+                                overlayZoomIn
+                                Spacer()
+                                overlayLiveButton
+                            }
+                            .padding(.horizontal, 12)
+                            .offset(y: 30)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 34)
                 }
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 12)
-                .offset(y: 30)
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 34)
+            .foregroundStyle(Theme.textSecondary)
             .background(Color.black.opacity(0.6).ignoresSafeArea(edges: [.bottom, .horizontal]))
             .onPicture()
             .pointerOver($pointerOnControls)
+        }
+    }
+
+    /// The timeline over the video in landscape and full screen, with its playhead.
+    private func overlayTimeline(barArea: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            HorizontalTimeline(dayStart: dayStart, dayEnd: dayEnd, wallTime: wallTime, motion: motion,
+                               reviews: visibleReviews, map: map,
+                               onScrub: { heldTime = nil; scrubTime = $0; preview.show($0 - annotationOffset) },
+                               onScrubEnd: { t, snap in
+                                   finishScrub(at: t, snap: snap)
+                                   keepOverlay()
+                               },
+                               onInteract: keepOverlay,
+                               onScrubCancel: { scrubTime = nil; preview.hide() },
+                               onSelect: { play($0); keepOverlay() },
+                               scale: $timelineScale,
+                               barArea: barArea)
+                .padding(.top, 6)
+            Rectangle().fill(Theme.accent).frame(width: 2, height: HorizontalTimeline.height(barArea: barArea)).allowsHitTesting(false)
+        }
+    }
+
+    private var overlayZoomOut: some View {
+        Button { timelineScale = min(timelineScale * 2, HorizontalTimeline.maxScale); keepOverlay() } label: {
+            Image(systemName: "minus.magnifyingglass").font(.system(size: 18))
+        }
+        .accessibilityLabel("Zoom out")
+    }
+
+    private var overlayZoomIn: some View {
+        Button { timelineScale = max(timelineScale / 2, HorizontalTimeline.minScale); keepOverlay() } label: {
+            Image(systemName: "plus.magnifyingglass").font(.system(size: 18))
+        }
+        .accessibilityLabel("Zoom in")
+    }
+
+    private var overlayLiveButton: some View {
+        Button {
+            model.tab = .live
+            model.livePath = NavigationPath()
+            model.livePath.append(CameraRoute(serverID: route.serverID, camera: camera))
+        } label: {
+            Text("Live").font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .overlay(Capsule().stroke(Theme.accent, lineWidth: 1))
         }
     }
 

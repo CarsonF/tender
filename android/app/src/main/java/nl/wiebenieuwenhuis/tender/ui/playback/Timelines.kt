@@ -65,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
@@ -337,6 +338,8 @@ fun HorizontalTimeline(
     onScrubCancel: () -> Unit = {},
     onSelect: ((ReviewItem) -> Unit)? = null,
     tvStep: Double? = null,
+    /** Height of the motion bars; lower on a phone on its side, where the timeline covers the video. */
+    barArea: Dp = 30.dp,
 ) {
     val colors = timelineColors(onVideo)
     val painters = rememberLabelPainters(reviews)
@@ -432,7 +435,7 @@ fun HorizontalTimeline(
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(30.dp + 22.dp + iconRow)
+            .height(barArea + 22.dp + iconRow)
             .clipToBounds()
             .onSizeChanged { width = it.width.toFloat() }
             .then(tvScrub)
@@ -444,7 +447,7 @@ fun HorizontalTimeline(
         val w = size.width
         val center = w / 2
         val barWidth = 3.dp.toPx()
-        val barArea = 30.dp.toPx()
+        val barArea = barArea.toPx()
         val step = barWidth * spp
         val maxMotion = max(motion.maxOfOrNull { it.motion ?: 0.0 } ?: 1.0, 1.0)
         val baseline = size.height
@@ -504,18 +507,22 @@ fun HorizontalTimeline(
     }
 }
 
-/** Zoom buttons under a horizontal timeline. */
+/** Zoom buttons under a horizontal timeline, or stacked beside it (`vertical`). */
 @Composable
-fun HorizontalZoomButtons(scale: Double, onScaleChange: (Double) -> Unit, tint: Color, onUse: () -> Unit = {}) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { onScaleChange(min(scale * 2, HorizontalTimelineScale.MAX)); onUse() }, Modifier.size(36.dp),
-            enabled = scale < HorizontalTimelineScale.MAX) {
-            Icon(Icons.Filled.ZoomOut, stringResource(R.string.playback_zoom_out), tint = tint)
-        }
-        IconButton(onClick = { onScaleChange(max(scale / 2, HorizontalTimelineScale.MIN)); onUse() }, Modifier.size(36.dp),
-            enabled = scale > HorizontalTimelineScale.MIN) {
-            Icon(Icons.Filled.ZoomIn, stringResource(R.string.playback_zoom_in), tint = tint)
-        }
+fun HorizontalZoomButtons(scale: Double, onScaleChange: (Double) -> Unit, tint: Color, onUse: () -> Unit = {}, vertical: Boolean = false) {
+    if (vertical) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { ZoomButtonPair(scale, onScaleChange, tint, onUse) }
+    else Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { ZoomButtonPair(scale, onScaleChange, tint, onUse) }
+}
+
+@Composable
+private fun ZoomButtonPair(scale: Double, onScaleChange: (Double) -> Unit, tint: Color, onUse: () -> Unit) {
+    IconButton(onClick = { onScaleChange(min(scale * 2, HorizontalTimelineScale.MAX)); onUse() }, Modifier.size(36.dp),
+        enabled = scale < HorizontalTimelineScale.MAX) {
+        Icon(Icons.Filled.ZoomOut, stringResource(R.string.playback_zoom_out), tint = tint)
+    }
+    IconButton(onClick = { onScaleChange(max(scale / 2, HorizontalTimelineScale.MIN)); onUse() }, Modifier.size(36.dp),
+        enabled = scale > HorizontalTimelineScale.MIN) {
+        Icon(Icons.Filled.ZoomIn, stringResource(R.string.playback_zoom_in), tint = tint)
     }
 }
 
