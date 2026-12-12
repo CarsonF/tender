@@ -982,7 +982,7 @@ struct SystemStatusView: View {
                     SectionLabel(text: L("Storage")).padding(.top, 10)
                     VStack(spacing: 0) {
                         ForEach((stats.service?.storage ?? [:]).sorted(by: { $0.key < $1.key }), id: \.key) { path, s in
-                            info(path.replacingOccurrences(of: "/media/frigate/", with: ""),
+                            info(stats.storageLabel(for: path),
                                  s.used.flatMap { u in s.total.map { "\(ServerSettingsView.size(u)) / \(ServerSettingsView.size($0))" } } ?? "")
                         }
                     }
