@@ -509,7 +509,7 @@ fun SystemStatusScreen(route: SystemStatusRoute) {
                     stats.storage.entries.sortedBy { it.key }.forEachIndexed { i, (path, s) ->
                         if (i > 0) RowDivider()
                         val used = s.used; val total = s.total
-                        InfoRow(path.replace("/media/frigate/", ""),
+                        InfoRow(stats.storageLabel(path),
                             if (used != null && total != null) "${SettingsFormat.size(used)} / ${SettingsFormat.size(total)}" else "", mono = true)
                     }
                 }

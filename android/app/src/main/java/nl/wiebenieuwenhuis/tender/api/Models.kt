@@ -222,7 +222,22 @@ class FrigateStats(val raw: JsonObject) {
     /** GPU name → load ("12.5%") and memory. */
     val gpus: Map<String, Pair<String?, String?>> = raw["gpu_usages"].obj()?.mapValues { (_, v) -> v["gpu"].str() to v["mem"].str() } ?: emptyMap()
     val cpuPercent: Double? = raw["cpu_usages"]["frigate.full_system"]["cpu"].let { it.str()?.toDoubleOrNull() ?: it.dbl() }
-    val recordingStorage: StorageStats? get() = storage["/media/frigate/recordings"]
+    private val recordingStorageKey: String?
+        get() = if ("/media/frigate/recordings" in storage) "/media/frigate/recordings"
+        else storage.keys.sorted().firstOrNull { it.endsWith("/recordings") }
+
+    private val mediaRootPrefix: String
+        get() = recordingStorageKey?.removeSuffix("recordings")
+            ?: storage.keys.sorted().firstOrNull { it.endsWith("/clips") }?.removeSuffix("clips")
+            ?: "/media/frigate/"
+
+    val recordingStorage: StorageStats? get() = recordingStorageKey?.let { storage[it] }
+
+    /** Short display label for a `service.storage` key: strips Frigate's media root while keeping paths like `/dev/shm`. */
+    fun storageLabel(path: String): String {
+        val prefix = mediaRootPrefix
+        return if (prefix.length > 1 && path.startsWith(prefix)) path.removePrefix(prefix) else path
+    }
 }
 
 // MARK: - Review
@@ -270,7 +285,7 @@ data class ReviewItem(
         get() = (objects + audio).map { it.replace("-verified", "") }.distinct()
 
     /** Path for the thumbnail, relative to the server root. */
-    val thumbnailPath: String? get() = thumbPath?.takeIf { it.isNotEmpty() }?.replace("/media/frigate", "")
+    val thumbnailPath: String? get() = thumbPath?.takeIf { it.isNotEmpty() }?.let(::servedMediaPath)
 
     companion object {
         fun from(e: JsonElement): ReviewItem? {
@@ -437,9 +452,19 @@ data class FrigateExport(
                 o["in_progress"].bool() ?: false, o["export_case"].str())
         }
 
-        /** Paths on the server ("/media/frigate/exports/x.mp4") as served over HTTP ("exports/x.mp4"). */
-        fun servedPath(path: String): String = path.replace("/media/frigate/", "").removePrefix("/")
+        /** Paths on the server ("/media/frigate/exports/x.mp4", "/var/lib/frigate/exports/x.mp4") as served over HTTP ("exports/x.mp4"). */
+        fun servedPath(path: String): String = servedMediaPath(path)
     }
+}
+
+/**
+ * Strips Frigate's on-disk media root (Docker's `/media/frigate`, NixOS's `/var/lib/frigate`,
+ * etc.) from an API file path, leaving the path served over HTTP (`clips/...`, `exports/...`).
+ */
+fun servedMediaPath(path: String): String {
+    val idx = listOf("/clips/", "/exports/").maxOf { path.lastIndexOf(it) }
+    if (idx >= 0) return path.substring(idx + 1)
+    return path.replace("/media/frigate/", "").replace("/media/frigate", "").trimStart('/')
 }
 
 /** One of Frigate 0.18's profiles ("Home", "Away"). */

@@ -314,8 +314,29 @@ struct FrigateStats: Decodable {
     /// The whole machine's CPU use in percent, when Frigate reports it.
     var cpuPercent: Double?
 
+    private var recordingStorageKey: String? {
+        guard let storage = service?.storage else { return nil }
+        if storage["/media/frigate/recordings"] != nil { return "/media/frigate/recordings" }
+        return storage.keys.sorted().first { $0.hasSuffix("/recordings") }
+    }
+
+    private var mediaRootPrefix: String {
+        if let key = recordingStorageKey { return String(key.dropLast("recordings".count)) }
+        if let key = service?.storage?.keys.sorted().first(where: { $0.hasSuffix("/clips") }) {
+            return String(key.dropLast("clips".count))
+        }
+        return "/media/frigate/"
+    }
+
     /// The recordings disk.
-    var recordingStorage: Storage? { service?.storage?["/media/frigate/recordings"] }
+    var recordingStorage: Storage? { recordingStorageKey.flatMap { service?.storage?[$0] } }
+
+    /// Short display label for a `service.storage` key: strips Frigate's media root
+    /// (`/media/frigate/`, `/var/lib/frigate/`, etc.) while keeping paths like `/dev/shm`.
+    func storageLabel(for path: String) -> String {
+        let prefix = mediaRootPrefix
+        return prefix.count > 1 && path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+    }
 
     init(from decoder: Decoder) throws {
         // `cameras` sits next to detectors and other keys; decode leniently.
@@ -434,7 +455,7 @@ struct ReviewItem: Decodable, Identifiable, Hashable {
     /// Path for the thumbnail, relative to the server root.
     var thumbnailPath: String? {
         guard let p = thumbPath, !p.isEmpty else { return nil }
-        return p.replacingOccurrences(of: "/media/frigate", with: "")
+        return servedMediaPath(p)
     }
 }
 
@@ -910,12 +931,23 @@ struct FrigateExport: Decodable, Identifiable, Hashable {
 
     var created: Date { Date(timeIntervalSince1970: date) }
 
-    /// Paths on the server ("/media/frigate/exports/x.mp4") as served over HTTP ("exports/x.mp4").
-    static func servedPath(_ path: String) -> String {
-        var p = path.replacingOccurrences(of: "/media/frigate/", with: "")
-        if p.hasPrefix("/") { p.removeFirst() }
-        return p
+    /// Paths on the server ("/media/frigate/exports/x.mp4", "/var/lib/frigate/exports/x.mp4")
+    /// as served over HTTP ("exports/x.mp4").
+    static func servedPath(_ path: String) -> String { servedMediaPath(path) }
+}
+
+/// Strips Frigate's on-disk media root (Docker's `/media/frigate`, NixOS's `/var/lib/frigate`,
+/// etc.) from an API file path, leaving the path served over HTTP (`clips/...`, `exports/...`).
+func servedMediaPath(_ path: String) -> String {
+    if let range = ["/clips/", "/exports/"]
+        .compactMap({ path.range(of: $0, options: .backwards) })
+        .max(by: { $0.lowerBound < $1.lowerBound }) {
+        return String(path[range.lowerBound...].dropFirst())
     }
+    var p = path.replacingOccurrences(of: "/media/frigate/", with: "")
+    p = p.replacingOccurrences(of: "/media/frigate", with: "")
+    while p.hasPrefix("/") { p.removeFirst() }
+    return p
 }
 
 
