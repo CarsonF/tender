@@ -1,10 +1,12 @@
 package nl.wiebenieuwenhuis.tender.api
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -144,7 +146,14 @@ object ServerAddress {
             if (answer == Answer.UNTRUSTED) ServerTrust.refusedCertificate(url.host)?.let { url to it } else null
     }
 
-    private suspend fun answers(base: HttpUrl, timeoutMs: Long, http: OkHttpClient): Tried = try {
+    /**
+     * On the IO threads, not the caller's: closing a response whose body was not read (a proxy's
+     * login page over HTTP/2) writes a reset to the socket, which Android refuses on the main thread.
+     */
+    private suspend fun answers(base: HttpUrl, timeoutMs: Long, http: OkHttpClient): Tried =
+        withContext(Dispatchers.IO) { tryAddress(base, timeoutMs, http) }
+
+    private suspend fun tryAddress(base: HttpUrl, timeoutMs: Long, http: OkHttpClient): Tried = try {
         val url = base.newBuilder().addPathSegment("api").addPathSegment("version").build()
         // The whole time for connecting too: Http.withTimeout caps the connect timeout at 8 s, and a
         // connect timeout is just the no-reply case the longer retry is for.
@@ -169,7 +178,7 @@ object ServerAddress {
             }
             answer
         }
-        if (httpsPort == null) answers(base.newBuilder().scheme("https").build(), timeoutMs, http) else Tried(httpsPort, base)
+        if (httpsPort == null) tryAddress(base.newBuilder().scheme("https").build(), timeoutMs, http) else Tried(httpsPort, base)
     } catch (e: java.io.InterruptedIOException) {
         Tried(Answer.NO_REPLY, base)   // a timeout (SocketTimeoutException is one)
     } catch (e: kotlinx.coroutines.CancellationException) {
