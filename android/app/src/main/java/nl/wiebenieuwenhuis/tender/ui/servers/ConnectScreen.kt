@@ -595,7 +595,7 @@ private fun Discovered(scanner: NetworkScanner, url: String, onPick: (String) ->
                     StatusDot(Palette.status.online, size = 8.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(s.url.host, style = MaterialTheme.typography.titleSmall)
+                        Text(s.name ?: s.url.host, style = MaterialTheme.typography.titleSmall)
                         Text(ServerAddress.display(s.url.toString()) + (if (s.version.isEmpty()) "" else " · ${Format.shortVersion(s.version)}"),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -608,7 +608,7 @@ private fun Discovered(scanner: NetworkScanner, url: String, onPick: (String) ->
 
 /** Finds Frigate servers announced over mDNS, or on the local /24 network by probing /api/version. */
 class NetworkScanner {
-    data class Found(val url: HttpUrl, val version: String)
+    data class Found(val url: HttpUrl, val version: String, val name: String? = null)
 
     val found = mutableStateListOf<Found>()
     var scanning by mutableStateOf(false)
@@ -628,7 +628,7 @@ class NetworkScanner {
             coroutineScope {
                 launch {
                     withTimeoutOrNull(6000) {
-                        FrigateMdns.browse(TenderApplication.context).collect { add(Found(it, "")) }
+                        FrigateMdns.browse(TenderApplication.context).collect { add(Found(it.url, "", it.name)) }
                     }
                 }
                 for (h in hosts) for (p in ports) launch(Dispatchers.IO) {

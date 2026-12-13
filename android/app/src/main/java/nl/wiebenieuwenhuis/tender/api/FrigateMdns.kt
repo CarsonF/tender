@@ -24,8 +24,10 @@ import kotlin.coroutines.resume
 object FrigateMdns {
     private const val SERVICE_TYPE = "_frigate._tcp"
 
-    /** Server URLs as they are found; runs until cancelled. */
-    fun browse(context: Context): Flow<HttpUrl> {
+    data class Server(val name: String, val url: HttpUrl)
+
+    /** Servers as they are found; runs until cancelled. */
+    fun browse(context: Context): Flow<Server> {
         val nsd = context.getSystemService(NsdManager::class.java) ?: return emptyFlow()
         return callbackFlow {
             val listener = object : NsdManager.DiscoveryListener {
@@ -38,7 +40,10 @@ object FrigateMdns {
             }
             nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
             awaitClose { runCatching { nsd.stopServiceDiscovery(listener) } }
-        }.mapNotNull { resolve(nsd, it)?.let(::urlOf) }
+        }.mapNotNull { found ->
+            val info = resolve(nsd, found) ?: return@mapNotNull null
+            urlOf(info)?.let { Server(info.serviceName, it) }
+        }
     }
 
     // Before Android 14, NsdManager fails a second resolve while one is running.
