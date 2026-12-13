@@ -68,11 +68,13 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import nl.wiebenieuwenhuis.tender.R
+import nl.wiebenieuwenhuis.tender.TenderApplication
 import nl.wiebenieuwenhuis.tender.api.ClientCertificate
 import nl.wiebenieuwenhuis.tender.api.Format
 import nl.wiebenieuwenhuis.tender.api.FrigateClient
 import nl.wiebenieuwenhuis.tender.api.FrigateException
 import nl.wiebenieuwenhuis.tender.api.FrigateJson
+import nl.wiebenieuwenhuis.tender.api.FrigateMdns
 import nl.wiebenieuwenhuis.tender.api.Http
 import nl.wiebenieuwenhuis.tender.api.L
 import nl.wiebenieuwenhuis.tender.api.ProxyHeader
@@ -604,7 +606,7 @@ private fun Discovered(scanner: NetworkScanner, url: String, onPick: (String) ->
     }
 }
 
-/** Finds Frigate servers on the local /24 network by probing /api/version. */
+/** Finds Frigate servers announced over mDNS, or on the local /24 network by probing /api/version. */
 class NetworkScanner {
     data class Found(val url: HttpUrl, val version: String)
 
@@ -624,6 +626,11 @@ class NetworkScanner {
             val gate = Semaphore(64)
             val results = Channel<Found>(Channel.UNLIMITED)
             coroutineScope {
+                launch {
+                    withTimeoutOrNull(6000) {
+                        FrigateMdns.browse(TenderApplication.context).collect { add(Found(it, "")) }
+                    }
+                }
                 for (h in hosts) for (p in ports) launch(Dispatchers.IO) {
                     gate.withPermit {
                         val url = runCatching { p.format(h).toHttpUrl() }.getOrNull() ?: return@withPermit
