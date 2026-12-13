@@ -112,6 +112,7 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
     val scope = rememberCoroutineScope()
     val existing = route.serverId?.let { id -> AppModel.servers.firstOrNull { it.id == id } }
     var name by rememberSaveable { mutableStateOf(existing?.name ?: "") }
+    var pickedName by rememberSaveable { mutableStateOf("") }
     var url by rememberSaveable { mutableStateOf(existing?.url ?: "") }
     var username by rememberSaveable { mutableStateOf(existing?.username ?: "") }
     var password by rememberSaveable { mutableStateOf(existing?.password ?: "") }
@@ -329,8 +330,12 @@ fun ConnectScreen(route: ConnectRoute, onboarding: Boolean = false) {
             Column(Modifier.readableWidth(560.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(intro, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (existing == null) Discovered(scanner, url) { picked ->
-                    url = picked
-                    if (name.isEmpty()) name = "Frigate"
+                    url = picked.url.toString().trimEnd('/')
+                    // Picking another server replaces a name filled in by the last pick, not a typed one.
+                    if (name.isEmpty() || name == pickedName) {
+                        name = picked.name ?: "Frigate"
+                        pickedName = name
+                    }
                 }
                 OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.name)) }, placeholder = { Text(stringResource(R.string.name_placeholder)) },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -556,7 +561,7 @@ private fun ResultLine(result: AddressResult) {
 }
 
 @Composable
-private fun Discovered(scanner: NetworkScanner, url: String, onPick: (String) -> Unit) {
+private fun Discovered(scanner: NetworkScanner, url: String, onPick: (NetworkScanner.Found) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val scope = rememberCoroutineScope()
         val ctx = LocalContext.current
@@ -587,7 +592,7 @@ private fun Discovered(scanner: NetworkScanner, url: String, onPick: (String) ->
         for (s in found) {
             val selected = ServerConfig.normalizedUrl(url) == s.url.toString().trimEnd('/')
             Card(
-                onClick = { onPick(s.url.toString().trimEnd('/')) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                onClick = { onPick(s) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
             ) {
