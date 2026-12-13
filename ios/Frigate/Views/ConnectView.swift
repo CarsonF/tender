@@ -8,6 +8,8 @@ struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    /// The name the last pick from the network list filled in, replaced by the next pick.
+    @State private var pickedName = ""
     @State private var url = ""
     @State private var username = ""
     @State private var password = ""
@@ -469,13 +471,17 @@ struct ConnectView: View {
                 let selected = ServerConfig.normalizedURL(url) == server.url
                 Button {
                     url = server.url.absoluteString
-                    if name.isEmpty { name = "Frigate" }
+                    if name.isEmpty || name == pickedName {
+                        name = server.name ?? "Frigate"
+                        pickedName = name
+                    }
                 } label: {
                     HStack(spacing: 12) {
                         StatusDot(color: Theme.online, size: 8)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(server.url.host ?? "").font(.system(size: 15, weight: .semibold))
-                            Text("\(ServerConfig.displayAddress(server.url.absoluteString)) · \(FrigateFormat.shortVersion(server.version))")
+                            Text(server.name ?? server.url.host ?? "").font(.system(size: 15, weight: .semibold))
+                            Text(ServerConfig.displayAddress(server.url.absoluteString)
+                                 + (server.version.isEmpty ? "" : " · \(FrigateFormat.shortVersion(server.version))"))
                                 .font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
                         }
                         Spacer()
@@ -730,22 +736,33 @@ struct ConnectView: View {
     }
 }
 
-/// Finds Frigate servers on the local /24 network by probing /api/version.
+/// Finds Frigate servers announced over Bonjour, or on the local /24 network by probing /api/version.
 @Observable @MainActor
 final class NetworkScanner {
     struct Found: Identifiable, Hashable {
         let url: URL
         let version: String
+        var name: String? = nil
         var id: String { url.absoluteString }
     }
 
     var found: [Found] = []
     var scanning = false
+    private var probed: [Found] = []
+    private var announced: [Found] = []
 
     func scan() async {
         guard !scanning else { return }
         scanning = true
         defer { scanning = false }
+        probed = []
+        announced = []
+        let bonjour = Task {
+            for await server in FrigateBonjour.browse() where !announced.contains(where: { $0.url == server.url }) {
+                announced.append(Found(url: server.url, version: "", name: server.name))
+                publish()
+            }
+        }
         // Port 8971 serves https by default, with a certificate Frigate makes itself.
         let ports = ["http://%@:8971", "https://%@:8971", "http://%@:5000"]
         var candidates: [URL] = ["frigate.local", "frigate"].flatMap { host in ports.compactMap { URL(string: String(format: $0, host)) } }
@@ -761,7 +778,6 @@ final class NetworkScanner {
         let session = URLSession(configuration: config, delegate: AnyCertificate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
-        var results: [Found] = []
         await withTaskGroup(of: Found?.self) { group in
             var iterator = candidates.makeIterator()
             func addNext() -> Bool {
@@ -771,14 +787,19 @@ final class NetworkScanner {
             }
             for _ in 0..<64 { if !addNext() { break } }
             while let result = await group.next() {
-                if let result, !results.contains(where: { $0.url.host == result.url.host && $0.url.port == result.url.port }) {
-                    results.append(result)
-                    found = Self.dedupe(results)
+                if let result, !probed.contains(where: { $0.url.host == result.url.host && $0.url.port == result.url.port }) {
+                    probed.append(result)
+                    publish()
                 }
                 _ = addNext()
             }
         }
-        found = Self.dedupe(results)
+        await bonjour.value
+        publish()
+    }
+
+    private func publish() {
+        found = announced + Self.dedupe(probed)
     }
 
     /// Prefer port 8971 when a host answers on both.
